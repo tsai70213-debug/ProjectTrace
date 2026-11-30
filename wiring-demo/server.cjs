@@ -26,6 +26,7 @@ const assets = new Map([
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/demo-data.js", ["demo-data.js", "text/javascript; charset=utf-8"]],
+  ["/original-workbook.js", ["original-workbook.js", "text/javascript; charset=utf-8"]],
   ["/vendor/xlsx.full.min.js", ["vendor/xlsx.full.min.js", "text/javascript; charset=utf-8"]],
 ]);
 

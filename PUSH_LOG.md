@@ -1,5 +1,29 @@
 # 推送紀錄
 
+## 第 3 次推送（2026-11-30）
+
+分支 `main`
+
+- 同一線號有多筆原表線長時，依原表列號逐條核對及調整，並在報告保留各條的結果與修改紀錄。
+- 匯出前可勾選一份或多份線表。合併的 Excel 核對報告會標示來源線表及版本。
+- 新增「依原檔格式匯出」，將已儲存的調整後線長填入 Excel 副本，修改的儲存格以紅字、黃底標示。多份副本會打包為 ZIP。
+
+變更檔案
+
+- 更新 `api/shared.mjs`，驗證逐條線長的調整方向及調整量。
+- 更新 `wiring-demo/app.js`、`wiring-demo/index.html` 與 `wiring-demo/styles.css`，加入分線欄位與匯出選擇視窗。
+- 新增 `wiring-demo/original-workbook.js`，保留原 Excel 格式並寫入調整值與標色。
+- 更新 `wiring-demo/server.cjs` 與 `scripts/build-vercel.cjs`，將匯出程式納入本機服務及 Vercel 建置。
+- 更新 `PUSH_LOG.md`，記錄本次變更及檢核結果。
+
+檢核
+
+- [x] 掃描待推送內容，未發現 API 金鑰、權杖或含帳密的連線字串。原始線表及本機設定未列入提交。
+- [x] 通過 JavaScript 語法、Vercel 建置及 Git 待提交差異檢查。部署環境變數不需更新。
+- [x] 在 Chrome 驗證分線、單份與多份報告匯出，以及由一般使用者儲存後讓管理者重新整理讀取結果的流程。共用流程使用測試資料庫替身。
+- [x] 在 Microsoft Excel 驗證匯出的 XLS 與 XLSX 可開啟，且調整儲存格為紅字、黃底。
+- [ ] 待核對 GitHub 的 `main` 分支。
+
 ## 第 2 次推送（2026-11-30）
 
 分支 `main`

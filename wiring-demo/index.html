@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
   <script defer src="vendor/xlsx.full.min.js"></script>
+  <script defer src="original-workbook.js"></script>
   <script defer src="demo-data.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -93,7 +94,7 @@
           <div class="list-foot list-actions">
             <span id="row-count" aria-live="polite"></span>
             <button class="drawer-close" id="refresh-reviews" type="button" hidden>重新整理核對結果</button>
-            <button class="drawer-close" id="export-report" type="button" disabled>匯出核對報告</button>
+            <button class="drawer-close" id="export-report" type="button" aria-haspopup="dialog" disabled>匯出核對報告</button>
           </div>
         </section>
         <section class="panel notes" id="source-notes" aria-labelledby="notes-title" hidden>
@@ -142,17 +143,21 @@
           </details>
           <div class="review-fields">
             <h3>線長核對</h3>
-            <div class="measure-summary"><div><span>設計線長</span><strong id="reference"></strong></div><div><span>調整後線長</span><strong id="adjusted-length">—</strong></div></div>
-            <div class="field-grid">
-              <label class="field">線長調整<select name="lengthMode">
-                <option value="">待核對</option>
-                <option value="same">不需調整</option>
-                <option value="increase">需增加</option>
-                <option value="decrease">需縮短</option>
-              </select></label>
-              <label class="field" id="adjustment-field" hidden>調整量（mm）<input name="adjustment" type="number" min="0" step="any" inputmode="decimal" placeholder="輸入毫米數" aria-describedby="length-feedback"></label>
+            <div id="single-length-fields">
+              <div class="measure-summary"><div><span>設計線長</span><strong id="reference"></strong></div><div><span>調整後線長</span><strong id="adjusted-length">—</strong></div></div>
+              <div class="field-grid">
+                <label class="field">線長調整<select name="lengthMode">
+                  <option value="">待核對</option>
+                  <option value="same">不需調整</option>
+                  <option value="increase">需增加</option>
+                  <option value="decrease">需縮短</option>
+                </select></label>
+                <label class="field" id="adjustment-field" hidden>調整量（mm）<input name="adjustment" type="number" min="0" step="any" inputmode="decimal" placeholder="輸入毫米數" aria-describedby="length-feedback"></label>
+              </div>
+              <p class="length-feedback" id="length-feedback" role="status"></p>
             </div>
-            <p class="length-feedback" id="length-feedback" role="status"></p>
+            <div class="segment-list" id="segment-length-fields" hidden></div>
+            <p class="length-feedback" id="prior-group-length" hidden>這組線有舊版整組核對紀錄，請逐條確認線長。</p>
             <div class="section-heading"><h3>接線內容</h3><div id="content-result" role="status"></div></div>
             <fieldset class="content-status"><legend class="sr-only">接線內容核對結果</legend>
               <label><input type="radio" name="content" value="pending" checked>待核對</label>
@@ -187,6 +192,25 @@
       <ul id="workbook-list" class="workbook-list"></ul>
       <p id="workbook-empty" class="empty" hidden>目前沒有線表。</p>
     </nav>
+  </dialog>
+  <dialog class="report-dialog" id="report-dialog" aria-labelledby="report-title">
+    <form id="report-form">
+      <div class="panel-head"><h2 id="report-title">匯出核對報告</h2></div>
+      <fieldset id="report-options">
+        <legend class="sr-only">選擇要匯出的線表</legend>
+        <label class="report-option"><input type="checkbox" id="report-select-all">全選線表</label>
+        <div id="report-workbooks" class="report-workbooks"></div>
+      </fieldset>
+      <div class="report-footer">
+        <p id="report-count" class="muted" role="status"></p>
+        <p id="report-error" class="workbook-message error" role="alert" hidden></p>
+        <div class="report-actions">
+          <button class="button drawer-close" id="report-cancel" type="button">取消</button>
+          <button class="button primary" id="report-download" type="submit" disabled>下載 Excel</button>
+          <button class="button drawer-close" id="report-original" type="submit" disabled>依原檔格式匯出</button>
+        </div>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

@@ -6,6 +6,12 @@ const fields = form.elements;
 const workbookDrawer = $("workbook-drawer");
 const workbookToggle = $("workbook-toggle");
 const workbookList = $("workbook-list");
+const reportDialog = $("report-dialog");
+const reportOptions = $("report-options");
+const reportWorkbooks = $("report-workbooks");
+const reportSelectAll = $("report-select-all");
+const reportDownload = $("report-download");
+const reportOriginal = $("report-original");
 const employeeInput = $("employee-id");
 const accessInput = $("access-code");
 const cloudMode = location.protocol === "https:";
@@ -28,15 +34,20 @@ const trackingEnabled = location.protocol === "https:" || (location.hostname ===
 const maxCloudWorkbookBytes = 4_000_000;
 const number = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 6 });
 const normalized = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+const lengthPattern = /^(\d+(?:\.\d+)?|\.\d+)(mm|cm|m|毫米|公厘|公分|公尺)?$/;
+const lengthUnits = { mm: 1, 毫米: 1, 公厘: 1, cm: 10, 公分: 10, m: 1000, 公尺: 1000 };
 
 let project;
 let sheet;
 let selected;
+let lengthControls = [];
 let reviews = new Map();
 const unsavedReviews = new Map();
 let workbooks = [];
 let workbookVersions = new Map();
 let activeWorkbook = -1;
+let reportBooks = [];
+let reportRequest;
 let operator = "";
 let role = "";
 let ongoingEdit = null;
@@ -220,12 +231,21 @@ function readProject(name, bytes) {
       if (/^備註\s*[:：]/.test(populated[0])) inNotes = true;
       if (inNotes) {
         notes.push(populated.join(" ").replace(/^備註\s*[:：]\s*/, ""));
-      } else if (cells[serial] && (cells[wireName] || cells[length])) {
-        current = { row: headerRow + offset + 2, cells };
+        return;
+      }
+      if (cells[serial] && (cells[wireName] || cells[length])) {
+        current = { row: headerRow + offset + 2, cells, lengths: [] };
         wires.push(current);
       } else if (!cells[serial] && current) {
         cells.forEach((value, column) => {
           if (value) current.cells[column] = [current.cells[column], value].filter(Boolean).join("\n");
+        });
+      } else return;
+      if (cells[length]) {
+        current.lengths.push({
+          row: headerRow + offset + 2,
+          label: [cells[wireName], cells[remark]].filter(Boolean).join(" · "),
+          cells: cells.slice(),
         });
       }
     });
@@ -235,16 +255,20 @@ function readProject(name, bytes) {
     return {
       name: sheetName, headers, serial, wireName, front, length, back, remark, specification,
       model: meta("機型"), part: meta("料號"), revision: meta("版次"),
-      wires, notes: notes.filter(Boolean),
+      wires: wires.map(({ lengths, ...wire }) => {
+        if (lengths.length > 1) return { ...wire, lengths };
+        if (lengths[0] && lengths[0].row !== wire.row) return { ...wire, lengthRow: lengths[0].row };
+        return wire;
+      }),
+      notes: notes.filter(Boolean),
     };
   }).filter(Boolean);
   if (!sheets.length) throw new Error("找不到備線清單。請使用含 NO、線名、前接頭及長度欄位的工作表。");
   return { name, sheets };
 }
 
-function reviewKey(wire, worksheet = sheet) {
-  const key = [project.name, worksheet.name, worksheet.model, worksheet.part, worksheet.revision, worksheet.headers, wire.row, wire.cells];
-  const version = workbooks[activeWorkbook].version;
+function reviewKey(wire, worksheet = sheet, { data, version } = workbooks[activeWorkbook]) {
+  const key = [data.name, worksheet.name, worksheet.model, worksheet.part, worksheet.revision, worksheet.headers, wire.row, wire.cells];
   if (version > 1) key.push(version);
   return JSON.stringify(key);
 }
@@ -253,14 +277,18 @@ function reviewFor(wire) {
   return reviews.get(wire.row);
 }
 
-function designLength(wire, worksheet = sheet) {
-  const value = normalized(wire.cells[worksheet.length]);
-  const match = value.match(/^(\d+(?:\.\d+)?|\.\d+)(mm|cm|m|毫米|公厘|公分|公尺)?$/);
+function readLength(original, header) {
+  const match = normalized(original).match(lengthPattern);
   if (!match) return null;
-  const unit = match[2] || normalized(worksheet.headers[worksheet.length]).match(/\(([^)]+)\)$/)?.[1];
-  const multipliers = { mm: 1, 毫米: 1, 公厘: 1, cm: 10, 公分: 10, m: 1000, 公尺: 1000 };
-  const converted = Number(match[1]) * multipliers[unit];
-  return Number.isFinite(converted) ? converted : null;
+  const unit = match[2] || normalized(header).match(/\(([^)]+)\)$/)?.[1];
+  const scalar = lengthUnits[unit];
+  const value = Number(match[1]);
+  return Number.isFinite(value * scalar) ? { value, scalar } : null;
+}
+
+function designLength(wire, worksheet = sheet, original = wire.cells[worksheet.length]) {
+  const length = readLength(original, worksheet.headers[worksheet.length]);
+  return length ? length.value * length.scalar : null;
 }
 
 function legacyLengthStatus(wire, review, worksheet) {
@@ -272,14 +300,14 @@ function legacyLengthStatus(wire, review, worksheet) {
   return Math.abs(actual - reference) <= tolerance + roundingError ? "complete" : "revise";
 }
 
-function loadReview(wire, worksheet = sheet, includeDraft = true) {
+function loadReview(wire, worksheet = sheet, includeDraft = true, workbook = workbooks[activeWorkbook]) {
   if (cloudMode) {
-    const key = cloudReviewKey(workbooks[activeWorkbook]?.id, worksheet.name, wire.row);
+    const key = cloudReviewKey(workbook.id, worksheet.name, wire.row);
     const remote = cloudReviews.get(key);
     const draft = includeDraft ? cloudPending.get(key)?.changes : undefined;
     return { ...blankReview, ...remote?.review_data, ...draft, history: remote?.history };
   }
-  const key = reviewKey(wire, worksheet);
+  const key = reviewKey(wire, worksheet, workbook);
   const stored = unsavedReviews.get(key) ?? readStorage(key);
   if (!stored || Object.hasOwn(stored, "lengthMode")) return { ...blankReview, ...stored };
   const previousStatus = legacyLengthStatus(wire, stored, worksheet);
@@ -303,8 +331,10 @@ function adjustedLength(reference, mode, amount) {
 }
 
 function statusOf(wire, review = reviewFor(wire)) {
-  if (review.revise || review.content === "wrong" || needsAdjustment(review.lengthMode) || review.priorLengthIssue) return "revise";
-  if (review.content === "correct" && review.lengthMode === "same") return "complete";
+  const modes = wire.lengths?.map(({ row }) => review["lengthMode@" + row]) ?? [review.lengthMode];
+  if (review.revise || review.content === "wrong" || modes.some(needsAdjustment)
+    || (!wire.lengths && review.priorLengthIssue)) return "revise";
+  if (review.content === "correct" && modes.every((mode) => mode === "same")) return "complete";
   return "pending";
 }
 
@@ -380,27 +410,33 @@ function updateDetail() {
   const review = reviewFor(selected);
   const last = review.history?.at(-1);
   $("review-operator").textContent = last ? `最近核對工號 ${last.employeeId}` : "";
-  const reference = designLength(selected);
-  const result = adjustedLength(reference, review.lengthMode, review.adjustment);
   $("detail-status").replaceChildren(badge(statusOf(selected)));
   const content = contentResults[review.content];
   $("content-result").replaceChildren(node("span", content.label, "badge " + content.tone));
-  $("adjusted-length").textContent = result === null ? "—" : `${number.format(result)} mm`;
-  const feedback = $("length-feedback");
+  $("prior-group-length").hidden = !(review.lengthMode || review.adjustment || review.actual)
+    || !selected.lengths?.some(({ row }) => !review["lengthMode@" + row]);
+  for (const control of lengthControls) updateLengthDetail(control, review);
+}
+
+function updateLengthDetail({ mode, amount, reference, adjusted, feedback }, review) {
+  const lengthMode = review[mode.name];
+  const adjustment = review[amount.name];
+  const result = adjustedLength(reference, lengthMode, adjustment);
+  adjusted.textContent = result === null ? "—" : `${number.format(result)} mm`;
   feedback.className = "length-feedback";
-  if (fields.adjustment.getAttribute("aria-invalid")) {
+  if (amount.getAttribute("aria-invalid")) {
     feedback.classList.add("revise");
-    feedback.textContent = fields.adjustment.validationMessage;
-  } else if (needsAdjustment(review.lengthMode)) {
+    feedback.textContent = amount.validationMessage;
+  } else if (needsAdjustment(lengthMode)) {
     feedback.classList.add("revise");
-    const direction = review.lengthMode === "increase" ? "增加" : "縮短";
-    if (!review.adjustment) feedback.textContent = `請輸入要${direction}的毫米數。`;
-    else if (reference === null) feedback.textContent = `需${direction} ${number.format(Number(review.adjustment))} mm。原表線長缺少可辨識的數值或單位。`;
-    else feedback.textContent = `需${direction} ${number.format(Number(review.adjustment))} mm。`;
-  } else if (review.lengthMode === "same") {
+    const direction = lengthMode === "increase" ? "增加" : "縮短";
+    if (!adjustment) feedback.textContent = `請輸入要${direction}的毫米數。`;
+    else if (reference === null) feedback.textContent = `需${direction} ${number.format(Number(adjustment))} mm。原表線長缺少可辨識的數值或單位。`;
+    else feedback.textContent = `需${direction} ${number.format(Number(adjustment))} mm。`;
+  } else if (lengthMode === "same") {
     feedback.classList.add("complete");
     feedback.textContent = "線長已核對，無需調整。";
-  } else if (review.actual) {
+  } else if (review.actual && !selected.lengths) {
     feedback.textContent = `上次實測 ${number.format(Number(review.actual))} mm。請確認是否需調整。`;
   } else {
     feedback.textContent = "請確認線長是否需要調整。";
@@ -463,32 +499,60 @@ function drawDetail(wire) {
     const heading = repeated ? `${label}（${XLSX.utils.encode_col(column)}欄）` : label;
     all.append(node("dt", heading || `${XLSX.utils.encode_col(column)} 欄`), node("dd", wire.cells[column] || "—"));
   });
-  const reference = designLength(wire);
-  const original = wire.cells[sheet.length] || "—";
-  $("reference").textContent = reference === null ? original : `${number.format(reference)} mm`;
-  $("reference").title = `原表 ${original}`;
-
+  drawLengthFields(wire);
   fillReviewFields(reviewFor(wire));
   if (cloudMode) drawCloudDraftStatus();
   else $("save-status").textContent = "核對紀錄儲存在此瀏覽器";
   updateDetail();
 }
 
+function drawLengthFields(wire) {
+  const single = $("single-length-fields");
+  const segments = $("segment-length-fields");
+  single.hidden = Boolean(wire.lengths);
+  segments.hidden = !wire.lengths;
+  segments.replaceChildren();
+  lengthControls = (wire.lengths ?? [null]).map((segment, index) => {
+    const controls = segment ? single.cloneNode(true) : single;
+    const mode = controls.querySelector('[name="lengthMode"]');
+    const amount = controls.querySelector('[name="adjustment"]');
+    const amountField = controls.querySelector("#adjustment-field");
+    const referenceLabel = controls.querySelector("#reference");
+    const adjusted = controls.querySelector("#adjusted-length");
+    const feedback = controls.querySelector("#length-feedback");
+    const original = (segment?.cells ?? wire.cells)[sheet.length];
+    const reference = designLength(wire, sheet, original);
+    referenceLabel.textContent = reference === null ? original || "—" : `${number.format(reference)} mm`;
+    referenceLabel.title = `原表 ${original || "—"}`;
+    if (segment) {
+      mode.name += "@" + segment.row;
+      amount.name += "@" + segment.row;
+      for (const element of [referenceLabel, adjusted, feedback, amountField]) element.id += "-" + segment.row;
+      amount.setAttribute("aria-describedby", feedback.id);
+      const group = node("fieldset", "", "segment-length");
+      const title = [`第 ${index + 1} 條`, segment.label, `原表第 ${segment.row} 列`].filter(Boolean).join(" · ");
+      group.append(node("legend", title), ...controls.children);
+      segments.append(group);
+    }
+    return { mode, amount, amountField, reference, adjusted, feedback };
+  });
+}
+
 function fillReviewFields(review) {
-  fields.lengthMode.value = review.lengthMode;
-  fields.adjustment.value = review.adjustment;
+  for (const { mode, amount } of lengthControls) {
+    mode.value = review[mode.name] ?? "";
+    amount.value = review[amount.name] ?? "";
+  }
   fields.content.value = review.content;
   fields.revise.checked = review.revise;
   fields.note.value = review.note;
-  syncValidation();
+  lengthControls.forEach(syncValidation);
 }
 
-function syncValidation() {
-  const mode = fields.lengthMode.value;
+function syncValidation({ mode: select, amount: input, amountField, reference }) {
+  const mode = select.value;
   const enabled = needsAdjustment(mode);
-  const input = fields.adjustment;
-  const reference = designLength(selected);
-  $("adjustment-field").hidden = !enabled;
+  amountField.hidden = !enabled;
   input.disabled = !enabled;
   input.setCustomValidity("");
   if (enabled && (input.validity.badInput || (input.value !== "" && !(input.valueAsNumber > 0)))) {
@@ -544,8 +608,15 @@ function addWorkbook(data, sheetIndex = 0) {
   const matches = workbooks.filter((item) => item.data.name === data.name);
   if (matches.length) {
     const sheets = JSON.stringify(data.sheets);
-    const existing = matches.find((item) => JSON.stringify(item.data.sheets) === sheets);
-    if (existing) return workbooks.indexOf(existing);
+    const legacySheets = JSON.stringify(data.sheets, (key, value) => ["lengths", "lengthRow"].includes(key) ? undefined : value);
+    const existing = matches.find((item) => {
+      const saved = JSON.stringify(item.data.sheets);
+      return saved === sheets || saved === legacySheets;
+    });
+    if (existing) {
+      existing.data = data;
+      return workbooks.indexOf(existing);
+    }
   }
   // Keep version numbers unique so a new import cannot pick up another version's reviews.
   const version = (workbookVersions.get(data.name) ?? 0) + 1;
@@ -668,7 +739,7 @@ async function readWorkbookFile(file) {
   const biff = bytes[0] === 0x09 && [0, 2, 4, 8].includes(bytes[1]);
   const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
   if (!/\.xlsx?$/i.test(file.name) || !(compound || biff || zip)) throw new Error("請選擇有效的 .xls 或 .xlsx 工作簿。");
-  return readProject(file.name, bytes);
+  return { data: readProject(file.name, bytes), bytes };
 }
 
 async function archiveWorkbook(file, employeeId) {
@@ -729,11 +800,10 @@ function renderCloudReviews(id) {
   drawTable();
 }
 
-async function refreshCloudReviews() {
-  const workbook = workbooks[activeWorkbook];
+async function refreshCloudReviews(workbook = workbooks[activeWorkbook], signal) {
   if (!workbook || !operator) return;
   const generation = cloudSession;
-  const response = await cloudRequest("/_shared?view=reviews&id=" + workbook.id);
+  const response = await cloudRequest("/_shared?view=reviews&id=" + workbook.id, { signal });
   const records = await response.json();
   if (generation !== cloudSession) return;
   const updates = records.map((record) => acceptCloudReview(workbook.id, record)).some(Boolean);
@@ -783,10 +853,16 @@ function saveCloudPending(employeeId = operator) {
   return writeStorage("cloud-pending:" + employeeId, [...cloudPending]);
 }
 
+function reviewFieldGroup(name) {
+  const [field, row] = name.split("@");
+  if (field !== "lengthMode" && field !== "adjustment") return [name];
+  const suffix = row ? "@" + row : "";
+  return ["lengthMode" + suffix, "adjustment" + suffix];
+}
+
 function queueCloudReview(review, previous, target) {
-  const names = ["lengthMode", "adjustment"].includes(target.name)
-    ? ["lengthMode", "adjustment"] : [target.name];
-  if (!names.some((name) => review[name] !== previous[name])) return;
+  const names = reviewFieldGroup(target.name);
+  if (!names.some((name) => review[name] !== (previous[name] ?? ""))) return;
   const id = workbooks[activeWorkbook].id;
   const key = cloudReviewKey(id, sheet.name, selected.row);
   const changes = { ...cloudPending.get(key)?.changes };
@@ -810,24 +886,26 @@ function drawCloudDraftStatus(messageText = "") {
 
 function updateCloudSaveButton(count = currentCloudDrafts().length) {
   $("save-reviews").disabled = cloudWriteRunning || form.inert || !count
-    || fields.adjustment.getAttribute("aria-invalid") === "true";
+    || invalidLengthInput();
+}
+
+function invalidLengthInput() {
+  return lengthControls.some(({ amount }) => amount.hasAttribute("aria-invalid"));
 }
 
 function clearSavedDraft(key, saved) {
   const latest = cloudPending.get(key);
   if (!latest) return;
   const remaining = { ...latest.changes };
-  const lengthChanged = ["lengthMode", "adjustment"].some((name) => remaining[name] !== saved.changes[name]);
   for (const field of Object.keys(saved.changes)) {
-    const isLengthField = field === "lengthMode" || field === "adjustment";
-    if (remaining[field] === saved.changes[field] && !(isLengthField && lengthChanged)) delete remaining[field];
+    if (reviewFieldGroup(field).every((name) => latest.changes[name] === saved.changes[name])) delete remaining[field];
   }
   if (Object.keys(remaining).length) cloudPending.set(key, { ...latest, changes: remaining });
   else cloudPending.delete(key);
 }
 
 async function saveCloudReviews() {
-  if (!operator || cloudWriteRunning || form.inert || fields.adjustment.getAttribute("aria-invalid")) return;
+  if (!operator || cloudWriteRunning || form.inert || invalidLengthInput()) return;
   const edits = currentCloudDrafts();
   if (!edits.length) return;
   const workbookId = edits[0][1].id;
@@ -876,13 +954,13 @@ function cloudSignInRequired(error) {
 
 function recordReview(previous, next, target) {
   let history = previous.history ?? [];
-  const changes = Object.keys(auditLabels)
-    .filter((field) => previous[field] !== next[field])
-    .map((field) => ({ field, before: previous[field], after: next[field] }));
+  const changes = reviewFieldGroup(target.name)
+    .filter((field) => (previous[field] ?? "") !== next[field])
+    .map((field) => ({ field, before: previous[field] ?? "", after: next[field] }));
   if (!changes.length) return;
 
   // Keep one change per focused text or number edit, while still saving each input.
-  const draftField = target === fields.note ? "note" : target === fields.adjustment ? "adjustment" : null;
+  const draftField = /^(note|adjustment)(@\d+)?$/.test(target.name) ? target.name : null;
   const singleDraft = draftField && changes.length === 1 && changes[0].field === draftField;
   const last = history.at(-1);
   if (singleDraft && ongoingEdit === target && last?.employeeId === operator
@@ -902,14 +980,21 @@ function recordReview(previous, next, target) {
 }
 
 function reportValue(field, value) {
-  if (field === "lengthMode") return lengthModes[value];
+  field = field.split("@")[0];
+  if (field === "lengthMode") return lengthModes[value ?? ""];
   if (field === "content") return contentResults[value].label;
   if (field === "revise") return value ? "是" : "否";
-  if (field === "adjustment" && value !== "") return Number(value);
-  return value;
+  if (field === "adjustment" && value != null && value !== "") return Number(value);
+  return value ?? "";
+}
+
+function auditLabel(name) {
+  const [field, row] = name.split("@");
+  return row ? `${auditLabels[field]}（原表第 ${row} 列）` : auditLabels[field];
 }
 
 function returnToOperatorGate(errorText = "") {
+  if (reportDialog.open) closeReportDialog();
   if (cloudMode) {
     cloudSession++;
     cloudBooks.clear();
@@ -936,7 +1021,7 @@ function returnToOperatorGate(errorText = "") {
 
 function trackReviewEdit(entry, previous, review, target) {
   if (!trackingEnabled || entry === undefined) return;
-  const isDraft = target === fields.note || target === fields.adjustment;
+  const isDraft = /^(note|adjustment)(@\d+)?$/.test(target.name);
   if (!entry) {
     if (isDraft) pendingReviewLog = null;
     return;
@@ -953,68 +1038,202 @@ function trackReviewEdit(entry, previous, review, target) {
     statusBefore: pendingReviewLog?.details.statusBefore ?? statuses[statusOf(selected, previous)],
     statusAfter: statuses[statusOf(selected, review)],
     changes: entry.changes.map(({ field, before, after }) => ({
-      field: auditLabels[field], before: valueForLog(field, before), after: valueForLog(field, after),
+      field: auditLabel(field), before: valueForLog(field, before), after: valueForLog(field, after),
     })),
   };
   pendingReviewLog = { target, entry, details };
   if (!isDraft) commitReviewLog();
 }
 
-function exportReviewReport() {
-  if (!operator || !project) return;
-  const date = taipeiTime.format(new Date());
-  const version = workbooks[activeWorkbook].version;
-  const summary = [
-    ["備線核對報告"],
-    ["來源線表", project.name],
-    ["線表版本", version],
-    ["產出者工號", operator],
-    ["產出時間（台灣）", date],
-    ["備線工作表數", project.sheets.length],
-  ];
-  const results = [[
-    "工作表", "原表列", "線號", "線名", "前接頭", "後接頭", "線材規格", "原設計線長",
-    "線長調整", "調整量（mm）", "調整後線長（mm）", "接線核對", "其他修改事項",
-    "整體狀態", "現場備註", "最近操作工號", "最近操作時間（台灣）",
-  ]];
-  const historyRows = [["工作表", "原表列", "線號", "線名", "操作工號", "操作時間（台灣）", "欄位", "修改前", "修改後"]];
-  for (const worksheet of project.sheets) {
+function appendReviewReportRows(workbook, sourceColumns, results, historyRows) {
+  for (const worksheet of workbook.data.sheets) {
     for (const wire of worksheet.wires) {
-      const review = loadReview(wire, worksheet, false);
+      const review = loadReview(wire, worksheet, false, workbook);
       const history = review.history ?? [];
       const latest = history.at(-1);
-      const adjusted = adjustedLength(designLength(wire, worksheet), review.lengthMode, review.adjustment);
       const identity = [worksheet.name, wire.row, wire.cells[worksheet.serial], wire.cells[worksheet.wireName]];
-      results.push([
-        ...identity, wire.cells[worksheet.front], wire.cells[worksheet.back], wire.cells[worksheet.specification],
-        wire.cells[worksheet.length], lengthModes[review.lengthMode], reportValue("adjustment", review.adjustment),
-        adjusted ?? "", contentResults[review.content].label, reportValue("revise", review.revise),
-        statuses[statusOf(wire, review)], review.note, latest?.employeeId ?? "",
-        latest ? taipeiTime.format(new Date(latest.at)) : "",
-      ]);
+      for (const segment of wire.lengths ?? [null]) {
+        const suffix = segment ? "@" + segment.row : "";
+        const mode = review["lengthMode" + suffix] ?? "";
+        const amount = review["adjustment" + suffix];
+        const cells = segment?.cells ?? wire.cells;
+        const original = cells[worksheet.length];
+        const adjusted = adjustedLength(designLength(wire, worksheet, original), mode, amount);
+        const wireName = cells[worksheet.wireName];
+        const source = segment
+          ? [worksheet.name, segment.row, wire.cells[worksheet.serial],
+            wireName ? segment.label : [identity[3], segment.label].filter(Boolean).join(" · ")]
+          : identity;
+        const lengthHistory = segment
+          ? history.findLast(({ changes }) => changes.some(({ field }) =>
+            field.endsWith(suffix) || ["content", "revise", "note"].includes(field)))
+          : latest;
+        results.push([
+          ...sourceColumns, ...source, cells[worksheet.front], cells[worksheet.back], cells[worksheet.specification],
+          original, lengthModes[mode], reportValue("adjustment", amount),
+          adjusted ?? "", contentResults[review.content].label, reportValue("revise", review.revise),
+          statuses[statusOf(wire, review)], review.note, lengthHistory?.employeeId ?? "",
+          lengthHistory ? taipeiTime.format(new Date(lengthHistory.at)) : "",
+        ]);
+      }
       for (const { employeeId, at, changes } of history) {
         for (const { field, before, after } of changes) {
-          historyRows.push([...identity, employeeId, taipeiTime.format(new Date(at)), auditLabels[field],
+          const row = Number(field.split("@")[1]) || wire.row;
+          historyRows.push([...sourceColumns, identity[0], row, ...identity.slice(2), employeeId, taipeiTime.format(new Date(at)), auditLabel(field),
             reportValue(field, before), reportValue(field, after)]);
         }
       }
     }
   }
+}
+
+function exportReviewReport(books) {
+  const date = taipeiTime.format(new Date());
+  const [{ data, version }] = books;
+  const multiple = books.length > 1;
+  const sourceHeading = multiple ? ["來源線表", "線表版本"] : [];
+  const sourceWidths = multiple ? [36, 12] : [];
+  const summary = [
+    ["備線核對報告"],
+    ...(multiple ? [["來源線表數", books.length]] : [["來源線表", data.name], ["線表版本", version]]),
+    ["產出者工號", operator],
+    ["產出時間（台灣）", date],
+    ["備線工作表數", books.reduce((total, book) => total + book.data.sheets.length, 0)],
+  ];
+  if (multiple) {
+    summary.push([], [...sourceHeading, "備線工作表數"]);
+    for (const book of books) summary.push([book.data.name, book.version, book.data.sheets.length]);
+  }
+  const results = [[
+    ...sourceHeading, "工作表", "原表列", "線號", "線名", "前接頭", "後接頭", "線材規格", "原設計線長",
+    "線長調整", "調整量（mm）", "調整後線長（mm）", "接線核對", "其他修改事項",
+    "整體狀態", "現場備註", "最近操作工號", "最近操作時間（台灣）",
+  ]];
+  const historyRows = [[...sourceHeading, "工作表", "原表列", "線號", "線名", "操作工號",
+    "操作時間（台灣）", "欄位", "修改前", "修改後"]];
+  for (const book of books) {
+    appendReviewReportRows(book, multiple ? [book.data.name, book.version] : [], results, historyRows);
+  }
   const report = XLSX.utils.book_new();
   for (const [name, data, widths] of [
-    ["報告資訊", summary, [24, 45]],
-    ["核對結果", results, [18, 10, 10, 20, 25, 20, 30, 16, 16, 16, 20, 16, 16, 14, 36, 18, 26]],
-    ["修改紀錄", historyRows, [18, 10, 10, 20, 18, 26, 18, 36, 36]],
+    ["報告資訊", summary, multiple ? [40, 24, 16] : [24, 45]],
+    ["核對結果", results, [...sourceWidths, 18, 10, 10, 20, 25, 20, 30, 16, 16, 16, 20, 16, 16, 14, 36, 18, 26]],
+    ["修改紀錄", historyRows, [...sourceWidths, 18, 10, 10, 20, 18, 26, 18, 36, 36]],
   ]) {
     const reportSheet = XLSX.utils.aoa_to_sheet(data);
     reportSheet["!cols"] = widths.map((wch) => ({ wch }));
     XLSX.utils.book_append_sheet(report, reportSheet, name);
   }
-  const source = project.name.replace(/\.xlsx?$/i, "");
   const versionLabel = version > 1 ? `_版本${version}` : "";
-  const filename = `${source}${versionLabel}_核對報告_${date.slice(0, 10)}.xlsx`;
+  const source = multiple ? "多線表" : data.name.replace(/\.xlsx?$/i, "") + versionLabel;
+  const filename = `${source}_核對報告_${date.slice(0, 10)}.xlsx`;
   XLSX.writeFile(report, filename);
-  track("report_export", { workbook: project.name, version, filename });
+  track("report_export", multiple ? { workbookCount: books.length, filename } : { workbook: data.name, version, filename });
+}
+
+function sourceWorkbookKey({ data, version }) {
+  return JSON.stringify([data.name, version]);
+}
+
+async function originalWorkbookBytes(book, signal) {
+  if (cloudMode) {
+    const response = await cloudRequest("/_shared?view=file&id=" + book.id, { signal });
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  const saved = await workbookExport.readSource(sourceWorkbookKey(book)).catch(() => null);
+  if (saved) return saved;
+  if (book.version === 1 && book.data.name === window.demoWorkbook.name) {
+    return Uint8Array.from(atob(window.demoWorkbook.base64), (character) => character.charCodeAt(0));
+  }
+  throw new Error(`找不到「${book.data.name}（版本 ${book.version}）」的原檔，請重新匯入該檔案再試。`);
+}
+
+function originalLengthValue(cell, header, delta) {
+  if (!cell || cell.f || cell.F) throw new Error("此線長儲存格含公式或無法讀取。");
+  const length = readLength(cell.w ?? cell.v, header);
+  if (!length) throw new Error("無法辨識原檔的線長或單位。");
+  const adjusted = Number(((cell.t === "n" ? cell.v : length.value) + delta / length.scalar).toPrecision(15));
+  if (!Number.isFinite(adjusted) || adjusted <= 0) throw new Error("調整後線長必須大於 0。");
+  if (cell.t === "n") return adjusted;
+  const original = String(cell.v);
+  const parts = original.match(/^(\s*)([0-9０-９]*[.．]?[0-9０-９]+)(.*)$/s);
+  if (!parts) throw new Error("無法保留原檔的線長格式。");
+  const [, leading, amount, trailing] = parts;
+  const digits = amount.normalize("NFKC").split(".")[1]?.length ?? 0;
+  const format = new Intl.NumberFormat("en-US", {
+    useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 20),
+  });
+  return leading + format.format(adjusted) + trailing;
+}
+
+async function prepareOriginalReport(book, signal) {
+  const bytes = await originalWorkbookBytes(book, signal);
+  if (signal.aborted) throw signal.reason;
+  const source = XLSX.read(bytes, { cellHTML: false });
+  const changes = new Map();
+  for (const worksheet of book.data.sheets) {
+    const edits = new Map();
+    for (const wire of worksheet.wires) {
+      const review = loadReview(wire, worksheet, false, book);
+      for (const segment of wire.lengths ?? [null]) {
+        const suffix = segment ? "@" + segment.row : "";
+        const mode = review["lengthMode" + suffix];
+        const amount = Number(review["adjustment" + suffix]);
+        if (!needsAdjustment(mode) || !(amount > 0 && Number.isFinite(amount))) continue;
+        const row = segment?.row ?? wire.lengthRow ?? wire.row;
+        const address = XLSX.utils.encode_cell({ r: row - 1, c: worksheet.length });
+        try {
+          const delta = mode === "increase" ? amount : -amount;
+          const cell = source.Sheets[worksheet.name]?.[address];
+          const updated = originalLengthValue(cell, worksheet.headers[worksheet.length], delta);
+          if (updated !== cell.v) edits.set(address, updated);
+        } catch (error) {
+          throw new Error(`「${book.data.name}」${worksheet.name} 的 ${address} 無法寫入。 ${error.message}`);
+        }
+      }
+    }
+    if (edits.size) changes.set(worksheet.name, edits);
+  }
+  const name = book.data.name.replace(/[\\/:*?"<>|]/g, "_");
+  const version = book.version > 1 ? `_版本${book.version}` : "";
+  let updated;
+  try {
+    updated = workbookExport.patch(bytes, source, changes);
+  } catch (error) {
+    throw new Error(`「${book.data.name}」無法依原格式匯出。 ${error.message}`);
+  }
+  return {
+    name: name.replace(/(\.xlsx?)$/i, `${version}_核對後$1`),
+    bytes: updated,
+  };
+}
+
+async function exportOriginalReport(books, signal) {
+  const files = [];
+  const names = new Set();
+  for (const book of books) {
+    const file = await prepareOriginalReport(book, signal);
+    const original = file.name;
+    let index = 2;
+    while (names.has(file.name.toLowerCase())) {
+      file.name = original.replace(/(\.xlsx?)$/i, `_${index++}$1`);
+    }
+    names.add(file.name.toLowerCase());
+    files.push(file);
+  }
+  if (signal.aborted) return;
+  const multiple = files.length > 1;
+  const filename = multiple ? `原格式核對線表_${taipeiTime.format(new Date()).slice(0, 10)}.zip` : files[0].name;
+  const bytes = multiple ? workbookExport.zip(files) : files[0].bytes;
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const link = node("a", "");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  track("report_export", { format: "original", workbookCount: books.length, filename });
 }
 
 const filePage = location.protocol === "file:";
@@ -1145,12 +1364,79 @@ $("switch-operator").addEventListener("click", async () => {
   }
   returnToOperatorGate();
 });
-$("export-report").addEventListener("click", async () => {
+function updateReportSelection() {
+  const count = reportWorkbooks.querySelectorAll("input:checked").length;
+  reportSelectAll.checked = count === reportBooks.length;
+  reportSelectAll.indeterminate = count > 0 && count < reportBooks.length;
+  reportDownload.disabled = !count || Boolean(reportRequest);
+  reportOriginal.disabled = reportDownload.disabled;
+  $("report-count").textContent = reportRequest ? "正在準備核對報告…" : `已選 ${count} / ${reportBooks.length} 份線表`;
+}
+
+function closeReportDialog() {
+  reportRequest?.abort();
+  reportDialog.close();
+}
+
+$("export-report").addEventListener("click", () => {
+  if (!operator || !workbooks.length) return;
+  reportBooks = workbooks.slice();
+  reportWorkbooks.replaceChildren(...reportBooks.map(({ data, version }, index) => {
+    const option = node("label", "", "report-option");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = index;
+    input.checked = index === activeWorkbook;
+    option.append(input, node("span", `${data.name}（版本 ${version}）`));
+    return option;
+  }));
+  $("report-error").hidden = true;
+  updateReportSelection();
+  reportDialog.showModal();
+  (reportWorkbooks.querySelector("input:checked") ?? reportSelectAll).focus();
+});
+reportOptions.addEventListener("change", (event) => {
+  if (event.target === reportSelectAll) {
+    for (const option of reportWorkbooks.querySelectorAll("input")) option.checked = reportSelectAll.checked;
+  }
+  $("report-error").hidden = true;
+  updateReportSelection();
+});
+$("report-cancel").addEventListener("click", closeReportDialog);
+reportDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeReportDialog();
+});
+$("report-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!operator || reportRequest) return;
+  const books = Array.from(reportWorkbooks.querySelectorAll("input:checked"), (option) => reportBooks[Number(option.value)]);
+  if (!books.length) return;
+  const request = new AbortController();
+  const originalFormat = event.submitter === reportOriginal;
+  reportRequest = request;
+  $("report-error").hidden = true;
+  $("report-cancel").focus();
+  reportOptions.disabled = true;
+  updateReportSelection();
   try {
-    if (cloudMode) await refreshCloudReviews();
-    exportReviewReport();
+    if (cloudMode) await Promise.all(books.map((book) => refreshCloudReviews(book, request.signal)));
+    if (request.signal.aborted) return;
+    if (originalFormat) await exportOriginalReport(books, request.signal);
+    else exportReviewReport(books);
+    if (request.signal.aborted) return;
+    reportDialog.close();
   } catch (error) {
-    if (!cloudMode || !cloudSignInRequired(error)) message("無法匯出核對報告，請重試。", true);
+    if (!request.signal.aborted && (!cloudMode || !cloudSignInRequired(error))) {
+      $("report-error").textContent = originalFormat && !error.status && error.message
+        ? error.message : "無法匯出核對報告，請重試。";
+      $("report-error").hidden = false;
+    }
+    request.abort();
+  } finally {
+    reportRequest = undefined;
+    reportOptions.disabled = false;
+    updateReportSelection();
   }
 });
 
@@ -1163,27 +1449,23 @@ form.addEventListener("focusout", () => {
   }, 0);
 });
 form.addEventListener("input", (event) => {
-  if (!operator) return;
-  if (pendingReviewLog && pendingReviewLog.target !== event.target) commitReviewLog();
-  const lengthMode = fields.lengthMode.value;
+  const target = event.target;
+  if (!operator || !target.name) return;
+  if (pendingReviewLog && pendingReviewLog.target !== target) commitReviewLog();
   const previous = reviewFor(selected);
-  if (event.target === fields.lengthMode && !needsAdjustment(lengthMode)) fields.adjustment.value = "";
-  syncValidation();
-  const review = {
-    ...previous,
-    lengthMode,
-    adjustment: needsAdjustment(lengthMode) && fields.adjustment.validity.valid ? fields.adjustment.value : "",
-    priorLengthIssue: event.target === fields.lengthMode ? false : previous.priorLengthIssue,
-    content: fields.content.value,
-    revise: fields.revise.checked,
-    note: fields.note.value,
-  };
-  if (cloudMode) {
-    const changed = ["lengthMode", "adjustment"].includes(event.target.name)
-      ? ["lengthMode", "adjustment"] : [event.target.name];
-    for (const name of Object.keys(blankReview)) {
-      if (!changed.includes(name)) review[name] = previous[name];
-    }
+  const review = { ...previous };
+  const control = lengthControls.find(({ mode, amount }) => target === mode || target === amount);
+  if (control) {
+    const { mode, amount } = control;
+    if (target === mode && !needsAdjustment(mode.value)) amount.value = "";
+    syncValidation(control);
+    review[mode.name] = mode.value;
+    review[amount.name] = needsAdjustment(mode.value) && amount.validity.valid ? amount.value : "";
+    if (target === mode && !selected.lengths) review.priorLengthIssue = false;
+  } else if (target === fields.revise) {
+    review.revise = target.checked;
+  } else {
+    review[target.name] = target.value;
   }
   reviews.set(selected.row, review);
   if (cloudMode) {
@@ -1268,11 +1550,18 @@ $("file").addEventListener("change", async (event) => {
         if (location.protocol === "https:" && file.size > maxCloudWorkbookBytes) {
           throw new Error("檔案超過 Neon 匯入上限 4 MB。");
         }
-        const data = await readWorkbookFile(file);
+        const { data, bytes } = await readWorkbookFile(file);
         const sha256 = await archiveWorkbook(file, importingOperator);
         if (sha256) archived++;
         if (cloudMode) lastPublished = { name: data.name, sha256 };
-        else lastWorkbook = addWorkbook(data);
+        else {
+          lastWorkbook = addWorkbook(data);
+          try {
+            await workbookExport.saveSource(sourceWorkbookKey(workbooks[lastWorkbook]), bytes);
+          } catch {
+            notices.push(`「${data.name}」原檔只能在本次開啟期間匯出。`);
+          }
+        }
         track("workbook_import", {
           workbook: data.name, version: cloudMode ? undefined : workbooks[lastWorkbook].version,
           worksheetCount: data.sheets.length, sha256,

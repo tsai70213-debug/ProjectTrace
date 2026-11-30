@@ -2,7 +2,8 @@ import databaseModule from "../wiring-demo/database.cjs";
 import { noStore, reply, sameOrigin, session } from "../wiring-demo/cloud-session.mjs";
 
 const validId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-const editable = new Set(["lengthMode", "adjustment", "content", "revise", "note"]);
+const editable = new Set(["content", "revise", "note"]);
+const lengthField = /^(?:lengthMode|adjustment)(@([1-9]\d{0,6}))?$/;
 let database;
 
 async function handle(request, operation, { administrator = false } = {}) {
@@ -47,12 +48,20 @@ export function GET(request) {
 function validChanges(changes) {
   if (!changes || typeof changes !== "object" || Array.isArray(changes)) return false;
   const keys = Object.keys(changes);
-  if (!keys.length || keys.some((field) => !editable.has(field))) return false;
+  if (!keys.length) return false;
+  const lengthSuffixes = new Set();
+  for (const key of keys) {
+    if (editable.has(key)) continue;
+    const match = key.match(lengthField);
+    if (!match || Number(match[2]) > 1048576) return false;
+    lengthSuffixes.add(match[1] ?? "");
+  }
   if ("content" in changes && !["pending", "correct", "wrong"].includes(changes.content)) return false;
   if ("revise" in changes && typeof changes.revise !== "boolean") return false;
   if ("note" in changes && (typeof changes.note !== "string" || changes.note.length > 4000)) return false;
-  if ("lengthMode" in changes || "adjustment" in changes) {
-    const { lengthMode, adjustment } = changes;
+  for (const suffix of lengthSuffixes) {
+    const lengthMode = changes["lengthMode" + suffix];
+    const adjustment = changes["adjustment" + suffix];
     if (!["", "same", "increase", "decrease"].includes(lengthMode)
       || typeof adjustment !== "string" || adjustment.length > 32) return false;
     if (adjustment && (!["increase", "decrease"].includes(lengthMode) || !Number.isFinite(Number(adjustment))
