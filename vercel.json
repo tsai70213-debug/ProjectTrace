@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "node scripts/build-vercel.cjs",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/_tracking", "destination": "/api/tracking" },
+    { "source": "/_health/database", "destination": "/api/database-health" }
+  ]
+}

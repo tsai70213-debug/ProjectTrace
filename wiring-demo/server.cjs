@@ -6,6 +6,7 @@ const { createServer, get } = require("node:http");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createDatabase, loadDatabaseUrl } = require("./database.cjs");
+const { maxEventBytes, validateTrackingEvent } = require("./tracking-event.cjs");
 
 const port = 8764;
 const origin = `http://localhost:${port}`;
@@ -13,8 +14,6 @@ const hostname = "localhost:" + port;
 const service = "wiring-demo-local-v1";
 const logDirectory = join(__dirname, "logs");
 const logPath = join(logDirectory, "tracking.log");
-const trackedActions = new Set(["login", "operator_switch", "workbook_import", "workbook_import_failed", "workbook_remove", "review_changed", "report_export"]);
-const maxEventBytes = 32 * 1024;
 const databaseUrl = loadDatabaseUrl();
 let database;
 let logWrites = Promise.resolve();
@@ -71,15 +70,8 @@ async function trackRequest(request, response) {
   } catch {
     return response.writeHead(400).end();
   }
-  if (!event || !trackedActions.has(event.action)
-    || typeof event.id !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(event.id)
-    || typeof event.employeeId !== "string" || !event.employeeId.trim() || event.employeeId.length > 40
-    || typeof event.time !== "string" || event.time.length !== 24 || !Number.isFinite(Date.parse(event.time))
-    || !event.details || typeof event.details !== "object" || Array.isArray(event.details)) {
-    return response.writeHead(400).end();
-  }
-  const { id, time, action, employeeId, details } = event;
-  const entry = { id, time, action, employeeId, details };
+  const entry = validateTrackingEvent(event);
+  if (!entry) return response.writeHead(400).end();
   try {
     await appendTracking(entry);
   } catch (error) {

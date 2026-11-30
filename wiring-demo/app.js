@@ -22,7 +22,7 @@ const auditLabels = {
 const taipeiTime = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Taipei" });
 const storagePrefix = "wiring-review-v1:";
 const trackingPrefix = "wiring-tracking-outbox:";
-const trackingEnabled = location.hostname === "localhost" && location.protocol === "http:";
+const trackingEnabled = location.protocol === "https:" || (location.hostname === "localhost" && location.protocol === "http:");
 const number = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 6 });
 const normalized = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 
@@ -92,7 +92,7 @@ async function flushTracking() {
       try { localStorage.removeItem(trackingPrefix + id); } catch {}
     }
   } catch {
-    // Retry queued actions if the local server is temporarily stopped.
+    // Keep queued actions until the tracking endpoint becomes available.
   } finally {
     trackingInFlight = false;
     if (trackingOutbox.size) trackingRetry = setTimeout(flushTracking, 5000);

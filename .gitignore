@@ -7,3 +7,4 @@ wiring-review-backup*.json
 .env.*
 !.env.example
 /node_modules/
+/dist/
