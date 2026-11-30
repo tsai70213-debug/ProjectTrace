@@ -152,9 +152,10 @@ function createDatabase(connectionString) {
       return book?.reviews ?? null;
     },
     async patchSharedReview({ id, worksheet, row, changes, employeeId }) {
-      await prepareShared();
+      await Promise.all([prepareShared(), prepareTracking()]);
       const [saved] = await sql.query(`WITH active AS (
-          SELECT id FROM public.projecttrace_shared_workbooks WHERE id=$1 AND withdrawn_at IS NULL FOR SHARE
+          SELECT id, filename, sha256 FROM public.projecttrace_shared_workbooks
+          WHERE id=$1 AND withdrawn_at IS NULL FOR SHARE
         ), stored AS (
           INSERT INTO public.projecttrace_shared_reviews AS existing
             (workbook_id, worksheet, row_number, review_data, employee_id, history)
@@ -173,6 +174,13 @@ function createDatabase(connectionString) {
               ))
           WHERE existing.review_data IS DISTINCT FROM (existing.review_data || $4::jsonb)
           RETURNING worksheet, row_number, review_data, history, employee_id, updated_at, revision
+        ), tracked AS (
+          INSERT INTO public.projecttrace_tracking_events (id, occurred_at, action, employee_id, details)
+          SELECT gen_random_uuid(), stored.updated_at, 'review_changed', stored.employee_id,
+            jsonb_build_object('workbook', active.filename, 'sha256', active.sha256, 'workbookId', active.id,
+              'worksheet', stored.worksheet, 'row', stored.row_number, 'changes', stored.history -> -1 -> 'changes')
+          FROM stored CROSS JOIN active
+          WHERE jsonb_array_length(stored.history -> -1 -> 'changes') > 0
         ) SELECT * FROM stored`,
       [id, worksheet, row, JSON.stringify(changes), employeeId,
         JSON.stringify({ lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" })], queryOptions());

@@ -50,9 +50,6 @@ const cloudPending = new Map();
 let cloudSession = 0;
 let catalogRequest = 0;
 let cloudWriteRunning = false;
-let cloudWriteTimer;
-let cloudPollTimer;
-let cloudPolling = false;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -110,7 +107,7 @@ async function flushTracking() {
     // Keep queued actions until the tracking endpoint becomes available.
   } finally {
     trackingInFlight = false;
-    if ([...trackingOutbox.values()].some(canSend)) trackingRetry = setTimeout(flushTracking, 5000);
+    if (!cloudMode && [...trackingOutbox.values()].some(canSend)) trackingRetry = setTimeout(flushTracking, 5000);
   }
 }
 
@@ -275,11 +272,12 @@ function legacyLengthStatus(wire, review, worksheet) {
   return Math.abs(actual - reference) <= tolerance + roundingError ? "complete" : "revise";
 }
 
-function loadReview(wire, worksheet = sheet) {
+function loadReview(wire, worksheet = sheet, includeDraft = true) {
   if (cloudMode) {
     const key = cloudReviewKey(workbooks[activeWorkbook]?.id, worksheet.name, wire.row);
     const remote = cloudReviews.get(key);
-    return { ...blankReview, ...remote?.review_data, ...cloudPending.get(key)?.changes, history: remote?.history };
+    const draft = includeDraft ? cloudPending.get(key)?.changes : undefined;
+    return { ...blankReview, ...remote?.review_data, ...draft, history: remote?.history };
   }
   const key = reviewKey(wire, worksheet);
   const stored = unsavedReviews.get(key) ?? readStorage(key);
@@ -471,7 +469,8 @@ function drawDetail(wire) {
   $("reference").title = `原表 ${original}`;
 
   fillReviewFields(reviewFor(wire));
-  $("save-status").textContent = cloudMode ? "核對紀錄與共用線表同步" : "核對紀錄儲存在此瀏覽器";
+  if (cloudMode) drawCloudDraftStatus();
+  else $("save-status").textContent = "核對紀錄儲存在此瀏覽器";
   updateDetail();
 }
 
@@ -571,9 +570,11 @@ function selectWorkbook(index) {
     openProject(workbook.data, workbook.sheetIndex);
     if (cloudMode) {
       form.inert = !workbook.reviewsReady;
-      if (form.inert) $("save-status").textContent = "正在讀取共用核對紀錄…";
-      refreshCloudReviews().catch(() => {
-        if (workbooks[activeWorkbook] === workbook) $("save-status").textContent = "無法讀取共用核對紀錄，系統將重試。";
+      if (form.inert) drawCloudDraftStatus("正在讀取共用核對紀錄…");
+      refreshCloudReviews().catch((error) => {
+        if (workbooks[activeWorkbook] === workbook && !cloudSignInRequired(error)) {
+          drawCloudDraftStatus("無法讀取共用核對紀錄，請重新整理。");
+        }
       });
     }
   } else {
@@ -588,6 +589,7 @@ function selectWorkbook(index) {
   workbookList.querySelectorAll(".workbook-select").forEach((button, i) => {
     button.setAttribute("aria-pressed", String(i === index));
   });
+  if (cloudMode) $("refresh-reviews").disabled = !workbook;
 }
 
 function workbookMessage(text, isError = false) {
@@ -738,8 +740,8 @@ async function refreshCloudReviews() {
   workbook.reviewsReady = true;
   if (workbooks[activeWorkbook]?.id === workbook.id) {
     if (form.inert || updates) renderCloudReviews(workbook.id);
-    if (form.inert) $("save-status").textContent = "共用核對紀錄已同步";
     form.inert = false;
+    drawCloudDraftStatus();
   }
 }
 
@@ -791,61 +793,85 @@ function queueCloudReview(review, previous, target) {
   for (const name of names) changes[name] = review[name];
   cloudPending.set(key, { id, worksheet: sheet.name, row: selected.row, changes });
   const savedLocally = saveCloudPending();
-  $("save-status").textContent = savedLocally ? "等待同步至共用線表…" : "等待同步，請先保留此頁。";
-  clearTimeout(cloudWriteTimer);
-  cloudWriteTimer = setTimeout(flushCloudReviews, 400);
+  drawCloudDraftStatus(savedLocally ? "" : "草稿無法儲存在瀏覽器，請先保留此頁。");
 }
 
-async function flushCloudReviews() {
-  if (!cloudMode || !operator || cloudWriteRunning || !cloudPending.size) return;
+function currentCloudDrafts() {
+  const id = workbooks[activeWorkbook]?.id;
+  return [...cloudPending].filter(([, edit]) => edit.id === id);
+}
+
+function drawCloudDraftStatus(messageText = "") {
+  const count = currentCloudDrafts().length;
+  updateCloudSaveButton(count);
+  $("save-status").textContent = messageText || (cloudWriteRunning ? "正在儲存核對結果…"
+    : count ? `${count} 筆修改待儲存` : "目前沒有待儲存的修改");
+}
+
+function updateCloudSaveButton(count = currentCloudDrafts().length) {
+  $("save-reviews").disabled = cloudWriteRunning || form.inert || !count
+    || fields.adjustment.getAttribute("aria-invalid") === "true";
+}
+
+function clearSavedDraft(key, saved) {
+  const latest = cloudPending.get(key);
+  if (!latest) return;
+  const remaining = { ...latest.changes };
+  const lengthChanged = ["lengthMode", "adjustment"].some((name) => remaining[name] !== saved.changes[name]);
+  for (const field of Object.keys(saved.changes)) {
+    const isLengthField = field === "lengthMode" || field === "adjustment";
+    if (remaining[field] === saved.changes[field] && !(isLengthField && lengthChanged)) delete remaining[field];
+  }
+  if (Object.keys(remaining).length) cloudPending.set(key, { ...latest, changes: remaining });
+  else cloudPending.delete(key);
+}
+
+async function saveCloudReviews() {
+  if (!operator || cloudWriteRunning || form.inert || fields.adjustment.getAttribute("aria-invalid")) return;
+  const edits = currentCloudDrafts();
+  if (!edits.length) return;
+  const workbookId = edits[0][1].id;
   const generation = cloudSession;
+  let result = "";
   cloudWriteRunning = true;
+  drawCloudDraftStatus();
   try {
-    for (const [key, edit] of cloudPending) {
+    for (const [key, edit] of edits) {
       if (generation !== cloudSession) break;
       try {
         const response = await cloudRequest("/_shared", {
           method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(edit), keepalive: true,
+          body: JSON.stringify(edit),
         });
         const record = await response.json();
         if (generation !== cloudSession) break;
-        if (cloudPending.get(key) === edit) cloudPending.delete(key);
+        clearSavedDraft(key, edit);
         acceptCloudReview(edit.id, record);
         saveCloudPending();
         renderCloudReviews(edit.id);
-        if (edit.id === workbooks[activeWorkbook]?.id) {
-          $("save-status").textContent = cloudPending.size ? "等待同步至共用線表…" : "已同步至共用線表";
-        }
       } catch (error) {
         if (generation !== cloudSession) break;
-        // A withdrawn workbook may be published again. Keep its pending changes without blocking other files.
-        if (error.status === 404) continue;
-        $("save-status").textContent = "暫時無法同步，系統將重試。";
+        if (cloudSignInRequired(error)) break;
+        result = error.status === 404
+          ? "這份線表已停止共用，草稿仍保存在瀏覽器。"
+          : "部分修改尚未儲存，請再按儲存重試。";
         break;
       }
     }
   } finally {
     cloudWriteRunning = false;
-    if (generation === cloudSession && cloudPending.size) {
-      clearTimeout(cloudWriteTimer);
-      cloudWriteTimer = setTimeout(flushCloudReviews, 5000);
+    if (generation === cloudSession) {
+      const feedback = workbooks[activeWorkbook]?.id === workbookId
+        ? result || (!currentCloudDrafts().length ? "已儲存至共用線表" : "") : "";
+      drawCloudDraftStatus(feedback);
     }
   }
 }
 
-async function runCloudPoll() {
-  if (!cloudMode || !operator || document.hidden || $("import").disabled || cloudPolling) return;
-  cloudPolling = true;
-  try {
-    await refreshCloudCatalog();
-    await refreshCloudReviews();
-    await flushCloudReviews();
-  } catch (error) {
-    if ([401, 409].includes(error.status)) returnToOperatorGate("登入已過期或另一個分頁已切換工號，請重新登入。");
-  } finally {
-    cloudPolling = false;
-  }
+function cloudSignInRequired(error) {
+  if (![401, 409].includes(error.status)) return false;
+  returnToOperatorGate("登入已過期或另一個分頁已切換工號，請重新登入。");
+  return true;
 }
 
 function recordReview(previous, next, target) {
@@ -885,8 +911,6 @@ function reportValue(field, value) {
 
 function returnToOperatorGate(errorText = "") {
   if (cloudMode) {
-    clearInterval(cloudPollTimer);
-    clearTimeout(cloudWriteTimer);
     cloudSession++;
     cloudBooks.clear();
     cloudReviews.clear();
@@ -956,7 +980,7 @@ function exportReviewReport() {
   const historyRows = [["工作表", "原表列", "線號", "線名", "操作工號", "操作時間（台灣）", "欄位", "修改前", "修改後"]];
   for (const worksheet of project.sheets) {
     for (const wire of worksheet.wires) {
-      const review = loadReview(wire, worksheet);
+      const review = loadReview(wire, worksheet, false);
       const history = review.history ?? [];
       const latest = history.at(-1);
       const adjusted = adjustedLength(designLength(wire, worksheet), review.lengthMode, review.adjustment);
@@ -1039,6 +1063,8 @@ $("migration-file").addEventListener("change", async (event) => {
 $("access-code-field").hidden = !cloudMode;
 accessInput.required = cloudMode;
 $("refresh-workbooks").hidden = !cloudMode;
+$("refresh-reviews").hidden = !cloudMode;
+$("save-reviews").hidden = !cloudMode;
 if (cloudMode) $("operator-hint").textContent = "請輸入工號及通行碼，開啟共用線表。";
 
 $("operator-form").addEventListener("submit", async (event) => {
@@ -1093,32 +1119,26 @@ $("operator-form").addEventListener("submit", async (event) => {
   $("dashboard").hidden = false;
   workbookToggle.focus();
   if (cloudMode) {
-    clearInterval(cloudPollTimer);
-    cloudPollTimer = setInterval(runCloudPoll, 5000);
     message("正在讀取共用線表…");
     try {
       await refreshCloudCatalog();
       message("");
-      await flushCloudReviews();
-    } catch {
-      message("無法讀取共用線表，可在側欄重新整理。", true);
+    } catch (error) {
+      if (!cloudSignInRequired(error)) message("無法讀取共用線表，可在側欄重新整理。", true);
     }
   }
 });
 employeeInput.addEventListener("input", () => employeeInput.setCustomValidity(""));
 $("switch-operator").addEventListener("click", async () => {
+  if (cloudMode && cloudPending.size && !saveCloudPending() && !window.confirm("草稿無法保存在瀏覽器。確定要離開？")) return;
   commitReviewLog();
   track("operator_switch");
   if (cloudMode) {
-    clearInterval(cloudPollTimer);
-    clearTimeout(cloudWriteTimer);
-    await flushCloudReviews();
     try {
       await cloudRequest("/_session", { method: "DELETE" });
     } catch (error) {
       if (error.status !== 409) {
         message("暫時無法登出，請重試。", true);
-        cloudPollTimer = setInterval(runCloudPoll, 5000);
         return;
       }
     }
@@ -1129,8 +1149,8 @@ $("export-report").addEventListener("click", async () => {
   try {
     if (cloudMode) await refreshCloudReviews();
     exportReviewReport();
-  } catch {
-    message("無法匯出核對報告，請重試。", true);
+  } catch (error) {
+    if (!cloudMode || !cloudSignInRequired(error)) message("無法匯出核對報告，請重試。", true);
   }
 });
 
@@ -1165,18 +1185,19 @@ form.addEventListener("input", (event) => {
       if (!changed.includes(name)) review[name] = previous[name];
     }
   }
-  const entry = recordReview(previous, review, event.target);
   reviews.set(selected.row, review);
   if (cloudMode) {
     queueCloudReview(review, previous, event.target);
+    updateCloudSaveButton();
   } else {
+    const entry = recordReview(previous, review, event.target);
     const key = reviewKey(selected);
     const saved = writeStorage(key, review);
     if (saved) unsavedReviews.delete(key);
     else unsavedReviews.set(key, review);
     $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
+    trackReviewEdit(entry, previous, review, event.target);
   }
-  trackReviewEdit(entry, previous, review, event.target);
   updateDetail();
   drawSummary();
   drawTable();
@@ -1206,13 +1227,27 @@ $("sheet").addEventListener("change", (event) => {
 });
 $("refresh-workbooks").addEventListener("click", async () => {
   try {
+    const previous = workbooks[activeWorkbook]?.id;
     await refreshCloudCatalog();
-    await refreshCloudReviews();
+    if (previous === workbooks[activeWorkbook]?.id) await refreshCloudReviews();
     workbookMessage("已更新共用線表與核對結果。");
-  } catch {
-    workbookMessage("暫時無法重新整理，請重試。", true);
+  } catch (error) {
+    if (!cloudSignInRequired(error)) workbookMessage("暫時無法重新整理，請重試。", true);
   }
 });
+$("refresh-reviews").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await refreshCloudReviews();
+    drawCloudDraftStatus(currentCloudDrafts().length ? "" : "已重新整理核對結果");
+  } catch (error) {
+    if (!cloudSignInRequired(error)) drawCloudDraftStatus("暫時無法重新整理，請重試。");
+  } finally {
+    button.disabled = !workbooks[activeWorkbook];
+  }
+});
+$("save-reviews").addEventListener("click", saveCloudReviews);
 $("import").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", async (event) => {
   const files = [...event.target.files];
@@ -1280,13 +1315,10 @@ $("file").addEventListener("change", async (event) => {
 if (trackingEnabled) {
   restoreTrackingOutbox();
   flushTracking();
-  window.addEventListener("online", flushTracking);
-  window.addEventListener("pagehide", commitReviewLog);
-}
-if (cloudMode) {
-  document.addEventListener("visibilitychange", runCloudPoll);
-  window.addEventListener("online", runCloudPoll);
-  window.addEventListener("pagehide", flushCloudReviews);
+  if (!cloudMode) {
+    window.addEventListener("online", flushTracking);
+    window.addEventListener("pagehide", commitReviewLog);
+  }
 }
 
 function initializeDashboard() {

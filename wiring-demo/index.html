@@ -92,6 +92,7 @@
           </div>
           <div class="list-foot list-actions">
             <span id="row-count" aria-live="polite"></span>
+            <button class="drawer-close" id="refresh-reviews" type="button" hidden>重新整理核對結果</button>
             <button class="drawer-close" id="export-report" type="button" disabled>匯出核對報告</button>
           </div>
         </section>
@@ -162,6 +163,7 @@
             <label class="field note-field">修改事項／現場備註<textarea name="note" rows="2" maxlength="4000" placeholder="記錄差異、修改做法或待確認事項"></textarea></label>
           </div>
           <div class="inspector-foot">
+            <button class="button primary" id="save-reviews" type="button" hidden disabled>儲存核對結果</button>
             <span id="save-status" aria-live="polite"></span>
             <span id="review-operator"></span>
           </div>

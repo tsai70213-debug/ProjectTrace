@@ -249,6 +249,8 @@ dd { margin: 0; white-space: pre-line; }
 .manual { min-height: 44px; display: flex; gap: 8px; align-items: center; font-size: .875rem; cursor: pointer; }
 input[type="radio"], input[type="checkbox"] { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; }
 .inspector-foot { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.inspector-foot .primary:focus-visible { outline-color: var(--accent); }
+.inspector-foot .primary:disabled { opacity: .55; cursor: default; }
 .empty { padding: 20px; color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 920px) {
