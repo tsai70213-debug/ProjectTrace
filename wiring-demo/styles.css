@@ -39,7 +39,8 @@ button, select, summary, input[type="radio"], input[type="checkbox"] { cursor: p
 .operator-card h1 { font-size: 1.85rem; }
 .operator-card p { color: var(--muted); margin-bottom: 20px; }
 #operator-form { display: grid; gap: 8px; }
-#employee-id { width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid #bac9d7; border-radius: 8px; color: inherit; }
+#employee-id, #access-code { width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid #bac9d7; border-radius: 8px; color: inherit; }
+#operator-error { color: #9b2828; margin: 0; }
 .operator-submit { margin-top: 6px; background: var(--accent); color: #fff; }
 .operator-submit:hover { background: #075456; }
 .migration-tools { border-top: 1px solid var(--border); margin-top: 17px; padding-top: 12px; font-size: .875rem; }
@@ -122,7 +123,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .workbook-nav .panel-head { border-bottom: 1px solid var(--border); }
 .drawer-close { background: #edf6f7; color: var(--accent); border-color: #c2dce0; }
 .drawer-close:hover { background: #e0f0f2; }
-.workbook-actions { display: grid; padding: 14px 20px 0; }
+.workbook-actions { display: grid; gap: 6px; padding: 14px 20px 0; }
 .workbook-actions .primary:focus-visible { outline-color: var(--accent); }
 .workbook-message { color: var(--accent); font-size: .875rem; overflow-wrap: anywhere; }
 .workbook-message:not(:empty) { margin-top: 10px; }

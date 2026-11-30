@@ -21,6 +21,7 @@ function createDatabase(connectionString) {
   const queryOptions = () => ({ fetchOptions: { signal: AbortSignal.timeout(15_000) } });
   let ready;
   let workbookTableReady;
+  let sharedTablesReady;
 
   function prepareTracking() {
     ready ??= sql.transaction((tx) => [
@@ -59,6 +60,45 @@ function createDatabase(connectionString) {
     return workbookTableReady;
   }
 
+  function workbookUpsert(query, { filename, sha256, bytes, employeeId }) {
+    return query(`INSERT INTO public.projecttrace_workbooks
+      (filename, sha256, byte_size, contents, employee_id)
+      VALUES ($1, $2, $3, decode($4, 'base64'), $5)
+      ON CONFLICT (filename, sha256) DO UPDATE
+      SET employee_id = EXCLUDED.employee_id, imported_at = now()`,
+    [filename, sha256, bytes.length, bytes.toString("base64"), employeeId]);
+  }
+
+  function prepareShared() {
+    sharedTablesReady ??= prepareWorkbooks().then(() => sql.transaction((tx) => [
+      tx`SELECT pg_advisory_xact_lock(hashtext('public.projecttrace_shared_workbooks'))`,
+      tx`CREATE TABLE IF NOT EXISTS public.projecttrace_shared_workbooks (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        filename text NOT NULL,
+        sha256 text NOT NULL,
+        published_at timestamptz NOT NULL DEFAULT now(),
+        withdrawn_at timestamptz,
+        UNIQUE (filename, sha256),
+        FOREIGN KEY (filename, sha256) REFERENCES public.projecttrace_workbooks (filename, sha256)
+      )`,
+      tx`CREATE TABLE IF NOT EXISTS public.projecttrace_shared_reviews (
+        workbook_id uuid NOT NULL REFERENCES public.projecttrace_shared_workbooks (id),
+        worksheet text NOT NULL,
+        row_number integer NOT NULL,
+        review_data jsonb NOT NULL,
+        history jsonb NOT NULL DEFAULT '[]'::jsonb,
+        employee_id text NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        revision integer NOT NULL DEFAULT 1,
+        PRIMARY KEY (workbook_id, worksheet, row_number)
+      )`,
+    ], queryOptions())).catch((error) => {
+      sharedTablesReady = undefined;
+      throw error;
+    });
+    return sharedTablesReady;
+  }
+
   return {
     async check() {
       await sql.query("SELECT 1", [], queryOptions());
@@ -72,12 +112,78 @@ function createDatabase(connectionString) {
     },
     async saveWorkbook({ filename, sha256, bytes, employeeId }) {
       await prepareWorkbooks();
-      await sql.query(`INSERT INTO public.projecttrace_workbooks
-        (filename, sha256, byte_size, contents, employee_id)
-        VALUES ($1, $2, $3, decode($4, 'base64'), $5)
-        ON CONFLICT (filename, sha256) DO UPDATE
-        SET employee_id = EXCLUDED.employee_id, imported_at = now()`,
-      [filename, sha256, bytes.length, bytes.toString("base64"), employeeId], queryOptions());
+      await workbookUpsert((query, params) => sql.query(query, params, queryOptions()), { filename, sha256, bytes, employeeId });
+    },
+    async publishWorkbook(file) {
+      await prepareShared();
+      await sql.transaction((tx) => [
+        workbookUpsert(tx.query, file),
+        tx`INSERT INTO public.projecttrace_shared_workbooks (filename, sha256)
+          VALUES (${file.filename}, ${file.sha256}) ON CONFLICT (filename, sha256)
+          DO UPDATE SET withdrawn_at = NULL`,
+      ], queryOptions());
+    },
+    async listSharedWorkbooks() {
+      await prepareShared();
+      return sql.query(`SELECT id, filename, sha256 FROM public.projecttrace_shared_workbooks
+        WHERE withdrawn_at IS NULL ORDER BY published_at, id`, [], queryOptions());
+    },
+    async getSharedWorkbook(id) {
+      await prepareShared();
+      const [file] = await sql.query(`SELECT encode(archive.contents, 'base64') AS contents
+        FROM public.projecttrace_shared_workbooks AS shared
+        JOIN public.projecttrace_workbooks AS archive USING (filename, sha256)
+        WHERE shared.id = $1 AND shared.withdrawn_at IS NULL`, [id], queryOptions());
+      return file && Buffer.from(file.contents, "base64");
+    },
+    async withdrawWorkbook(id) {
+      await prepareShared();
+      await sql.query(`UPDATE public.projecttrace_shared_workbooks SET withdrawn_at=now()
+        WHERE id=$1 AND withdrawn_at IS NULL`, [id], queryOptions());
+    },
+    async listSharedReviews(id) {
+      await prepareShared();
+      const [book] = await sql.query(`SELECT (
+          SELECT coalesce(json_agg(row_to_json(review)), '[]'::json)
+          FROM (SELECT worksheet, row_number, review_data, history, employee_id, updated_at, revision
+                FROM public.projecttrace_shared_reviews WHERE workbook_id=$1) AS review
+        ) AS reviews FROM public.projecttrace_shared_workbooks WHERE id=$1 AND withdrawn_at IS NULL`,
+      [id], queryOptions());
+      return book?.reviews ?? null;
+    },
+    async patchSharedReview({ id, worksheet, row, changes, employeeId }) {
+      await prepareShared();
+      const [saved] = await sql.query(`WITH active AS (
+          SELECT id FROM public.projecttrace_shared_workbooks WHERE id=$1 AND withdrawn_at IS NULL FOR SHARE
+        ), stored AS (
+          INSERT INTO public.projecttrace_shared_reviews AS existing
+            (workbook_id, worksheet, row_number, review_data, employee_id, history)
+          SELECT id, $2, $3, $6::jsonb || $4::jsonb, $5, jsonb_build_array(jsonb_build_object(
+            'employeeId', $5::text, 'at', now(), 'changes',
+            (SELECT coalesce(jsonb_agg(jsonb_build_object('field', key, 'before', $6::jsonb->key, 'after', value)), '[]'::jsonb)
+             FROM jsonb_each($4::jsonb) WHERE value IS DISTINCT FROM $6::jsonb->key)
+          )) FROM active WHERE true
+          ON CONFLICT (workbook_id, worksheet, row_number) DO UPDATE
+          SET review_data=existing.review_data || $4::jsonb, employee_id=EXCLUDED.employee_id,
+              updated_at=now(), revision=existing.revision+1,
+              history=existing.history || jsonb_build_array(jsonb_build_object(
+                'employeeId', $5::text, 'at', now(), 'changes',
+                (SELECT jsonb_agg(jsonb_build_object('field', key, 'before', existing.review_data->key, 'after', value))
+                 FROM jsonb_each($4::jsonb) WHERE value IS DISTINCT FROM existing.review_data->key)
+              ))
+          WHERE existing.review_data IS DISTINCT FROM (existing.review_data || $4::jsonb)
+          RETURNING worksheet, row_number, review_data, history, employee_id, updated_at, revision
+        ) SELECT * FROM stored`,
+      [id, worksheet, row, JSON.stringify(changes), employeeId,
+        JSON.stringify({ lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" })], queryOptions());
+      if (saved) return saved;
+      const [unchanged] = await sql.query(`SELECT review.worksheet, review.row_number, review.review_data,
+        review.history, review.employee_id, review.updated_at, review.revision
+        FROM public.projecttrace_shared_reviews AS review
+        JOIN public.projecttrace_shared_workbooks AS workbook ON workbook.id=review.workbook_id
+        WHERE review.workbook_id=$1 AND review.worksheet=$2 AND review.row_number=$3 AND workbook.withdrawn_at IS NULL`,
+      [id, worksheet, row], queryOptions());
+      return unchanged;
     },
   };
 }

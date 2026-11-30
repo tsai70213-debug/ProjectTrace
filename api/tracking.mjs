@@ -1,5 +1,6 @@
 import databaseModule from "../wiring-demo/database.cjs";
 import trackingModule from "../wiring-demo/tracking-event.cjs";
+import { session } from "../wiring-demo/cloud-session.mjs";
 
 const { createDatabase } = databaseModule;
 const { maxEventBytes, validateTrackingEvent } = trackingModule;
@@ -10,6 +11,8 @@ export async function POST(request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) {
     return new Response(null, { status: 403, headers });
   }
+  const actor = session(request);
+  if (!actor) return new Response(null, { status: 401, headers });
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") {
     return new Response(null, { status: 415, headers });
   }
@@ -25,6 +28,7 @@ export async function POST(request) {
     return new Response(null, { status: 400, headers });
   }
   if (!entry) return new Response(null, { status: 400, headers });
+  if (entry.employeeId !== actor.employeeId) return new Response(null, { status: 403, headers });
 
   try {
     database ??= createDatabase(process.env.DATABASE_URL?.trim());

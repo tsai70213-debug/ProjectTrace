@@ -19,7 +19,11 @@
       <form id="operator-form">
         <label class="field" for="employee-id">工號</label>
         <input id="employee-id" name="employeeId" type="text" maxlength="40" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="operator-hint" autofocus>
+        <label class="field" id="access-code-field" hidden>通行碼
+          <input id="access-code" name="accessCode" type="password" autocomplete="current-password" maxlength="128">
+        </label>
         <button class="button operator-submit" type="submit">進入備線核對台</button>
+        <p id="operator-error" role="alert" hidden></p>
       </form>
       <details class="migration-tools" id="migration-tools" hidden>
         <summary>移轉舊版紀錄</summary>
@@ -155,7 +159,7 @@
               <label><input type="radio" name="content" value="wrong">有誤</label>
             </fieldset>
             <label class="manual"><input type="checkbox" name="revise">有其他項目需要修改</label>
-            <label class="field note-field">修改事項／現場備註<textarea name="note" rows="2" placeholder="記錄差異、修改做法或待確認事項"></textarea></label>
+            <label class="field note-field">修改事項／現場備註<textarea name="note" rows="2" maxlength="4000" placeholder="記錄差異、修改做法或待確認事項"></textarea></label>
           </div>
           <div class="inspector-foot">
             <span id="save-status" aria-live="polite"></span>
@@ -173,6 +177,7 @@
       </div>
       <div class="workbook-actions">
         <button class="button primary" id="import" type="button">匯入 Excel</button>
+        <button class="button drawer-close" id="refresh-workbooks" type="button" hidden>重新整理共用線表</button>
         <input type="file" id="file" accept=".xls,.xlsx" multiple hidden>
         <p id="workbook-archive-hint" class="muted" hidden>原始 Excel 會儲存至 Neon，每個檔案上限 4 MB。</p>
         <p id="workbook-message" class="workbook-message" role="status"></p>

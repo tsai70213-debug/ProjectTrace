@@ -7,6 +7,8 @@
   "rewrites": [
     { "source": "/_tracking", "destination": "/api/tracking" },
     { "source": "/_workbooks", "destination": "/api/workbooks" },
+    { "source": "/_session", "destination": "/api/session" },
+    { "source": "/_shared", "destination": "/api/shared" },
     { "source": "/_health/database", "destination": "/api/database-health" }
   ]
 }

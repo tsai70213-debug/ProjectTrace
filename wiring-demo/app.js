@@ -7,6 +7,8 @@ const workbookDrawer = $("workbook-drawer");
 const workbookToggle = $("workbook-toggle");
 const workbookList = $("workbook-list");
 const employeeInput = $("employee-id");
+const accessInput = $("access-code");
+const cloudMode = location.protocol === "https:";
 const statuses = { pending: "待核對", complete: "已確認", revise: "需修改" };
 const blankReview = { lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" };
 const contentResults = {
@@ -36,11 +38,21 @@ let workbooks = [];
 let workbookVersions = new Map();
 let activeWorkbook = -1;
 let operator = "";
+let role = "";
 let ongoingEdit = null;
 let pendingReviewLog = null;
 let trackingInFlight = false;
 let trackingRetry;
 const trackingOutbox = new Map();
+const cloudBooks = new Map();
+const cloudReviews = new Map();
+const cloudPending = new Map();
+let cloudSession = 0;
+let catalogRequest = 0;
+let cloudWriteRunning = false;
+let cloudWriteTimer;
+let cloudPollTimer;
+let cloudPolling = false;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -79,11 +91,13 @@ function restoreTrackingOutbox() {
 }
 
 async function flushTracking() {
-  if (trackingInFlight || !trackingOutbox.size) return;
+  const canSend = (event) => !cloudMode || event.employeeId === operator;
+  if (trackingInFlight || ![...trackingOutbox.values()].some(canSend)) return;
   trackingInFlight = true;
   clearTimeout(trackingRetry);
   try {
     for (const [id, event] of trackingOutbox) {
+      if (!canSend(event)) continue;
       const response = await fetch("/_tracking", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(event), keepalive: true,
@@ -96,7 +110,7 @@ async function flushTracking() {
     // Keep queued actions until the tracking endpoint becomes available.
   } finally {
     trackingInFlight = false;
-    if (trackingOutbox.size) trackingRetry = setTimeout(flushTracking, 5000);
+    if ([...trackingOutbox.values()].some(canSend)) trackingRetry = setTimeout(flushTracking, 5000);
   }
 }
 
@@ -262,6 +276,11 @@ function legacyLengthStatus(wire, review, worksheet) {
 }
 
 function loadReview(wire, worksheet = sheet) {
+  if (cloudMode) {
+    const key = cloudReviewKey(workbooks[activeWorkbook]?.id, worksheet.name, wire.row);
+    const remote = cloudReviews.get(key);
+    return { ...blankReview, ...remote?.review_data, ...cloudPending.get(key)?.changes, history: remote?.history };
+  }
   const key = reviewKey(wire, worksheet);
   const stored = unsavedReviews.get(key) ?? readStorage(key);
   if (!stored || Object.hasOwn(stored, "lengthMode")) return { ...blankReview, ...stored };
@@ -451,15 +470,18 @@ function drawDetail(wire) {
   $("reference").textContent = reference === null ? original : `${number.format(reference)} mm`;
   $("reference").title = `原表 ${original}`;
 
-  const review = reviewFor(wire);
+  fillReviewFields(reviewFor(wire));
+  $("save-status").textContent = cloudMode ? "核對紀錄與共用線表同步" : "核對紀錄儲存在此瀏覽器";
+  updateDetail();
+}
+
+function fillReviewFields(review) {
   fields.lengthMode.value = review.lengthMode;
   fields.adjustment.value = review.adjustment;
   fields.content.value = review.content;
   fields.revise.checked = review.revise;
   fields.note.value = review.note;
   syncValidation();
-  $("save-status").textContent = "核對紀錄儲存在此瀏覽器";
-  updateDetail();
 }
 
 function syncValidation() {
@@ -547,6 +569,13 @@ function selectWorkbook(index) {
   $("dashboard-empty").hidden = Boolean(workbook);
   if (workbook) {
     openProject(workbook.data, workbook.sheetIndex);
+    if (cloudMode) {
+      form.inert = !workbook.reviewsReady;
+      if (form.inert) $("save-status").textContent = "正在讀取共用核對紀錄…";
+      refreshCloudReviews().catch(() => {
+        if (workbooks[activeWorkbook] === workbook) $("save-status").textContent = "無法讀取共用核對紀錄，系統將重試。";
+      });
+    }
   } else {
     project = sheet = selected = undefined;
     reviews.clear();
@@ -567,11 +596,22 @@ function workbookMessage(text, isError = false) {
   status.classList.toggle("error", isError);
 }
 
-function removeWorkbook(index) {
+async function removeWorkbook(index) {
   const { data, version } = workbooks[index];
   const title = version > 1 ? `${data.name}（版本 ${version}）` : data.name;
   if (!window.confirm(`確定要從線表清單移除「${title}」？\n原始 Excel 和已儲存的核對紀錄會保留。`)) return;
 
+  if (cloudMode) {
+    try {
+      await cloudRequest("/_shared?id=" + workbooks[index].id, { method: "DELETE" });
+      await refreshCloudCatalog();
+      workbookMessage(`已移除共用線表「${title}」。`);
+      track("workbook_remove", { workbook: data.name, version });
+    } catch {
+      workbookMessage("無法移除共用線表，請重試。", true);
+    }
+    return;
+  }
   const remaining = workbooks.filter((_, i) => i !== index);
   let next = activeWorkbook;
   if (index === activeWorkbook) next = Math.min(index, remaining.length - 1);
@@ -604,7 +644,7 @@ function drawWorkbookList() {
     button.addEventListener("click", () => {
       if (index !== activeWorkbook) {
         selectWorkbook(index);
-        const saved = saveWorkbooks();
+        const saved = cloudMode || saveWorkbooks();
         message(saved ? "" : "已切換檔案。瀏覽器無法保留這次切換。", !saved);
       }
       workbookDrawer.close();
@@ -614,7 +654,8 @@ function drawWorkbookList() {
     const versionLabel = version > 1 ? `（版本 ${version}）` : "";
     remove.setAttribute("aria-label", `移除線表 ${data.name}${versionLabel}`);
     remove.addEventListener("click", () => removeWorkbook(index));
-    item.append(button, remove);
+    item.append(button);
+    if (!cloudMode || role === "admin") item.append(remove);
     return item;
   }));
 }
@@ -658,6 +699,155 @@ function message(text, isError = false) {
   target.classList.toggle("error", isError);
 }
 
+async function cloudRequest(url, options = {}) {
+  const headers = new Headers(options.headers);
+  if (operator) headers.set("X-ProjectTrace-Operator", encodeURIComponent(operator));
+  const response = await fetch(url, { cache: "no-store", ...options, headers });
+  if (!response.ok) throw Object.assign(new Error("ProjectTrace request failed"), { status: response.status });
+  return response;
+}
+
+function cloudReviewKey(id, worksheet, row) {
+  return JSON.stringify([id, worksheet, row]);
+}
+
+function acceptCloudReview(id, record) {
+  const key = cloudReviewKey(id, record.worksheet, record.row_number);
+  if ((cloudReviews.get(key)?.revision ?? 0) >= record.revision) return false;
+  cloudReviews.set(key, record);
+  return true;
+}
+
+function renderCloudReviews(id) {
+  if (!sheet || workbooks[activeWorkbook]?.id !== id) return;
+  reviews = new Map(sheet.wires.map((wire) => [wire.row, loadReview(wire)]));
+  if (!form.contains(document.activeElement)) fillReviewFields(reviewFor(selected));
+  updateDetail();
+  drawSummary();
+  drawTable();
+}
+
+async function refreshCloudReviews() {
+  const workbook = workbooks[activeWorkbook];
+  if (!workbook || !operator) return;
+  const generation = cloudSession;
+  const response = await cloudRequest("/_shared?view=reviews&id=" + workbook.id);
+  const records = await response.json();
+  if (generation !== cloudSession) return;
+  const updates = records.map((record) => acceptCloudReview(workbook.id, record)).some(Boolean);
+  workbook.reviewsReady = true;
+  if (workbooks[activeWorkbook]?.id === workbook.id) {
+    if (form.inert || updates) renderCloudReviews(workbook.id);
+    if (form.inert) $("save-status").textContent = "共用核對紀錄已同步";
+    form.inert = false;
+  }
+}
+
+async function refreshCloudCatalog(preferred) {
+  const generation = cloudSession;
+  const request = ++catalogRequest;
+  const response = await cloudRequest("/_shared?view=workbooks");
+  const catalog = await response.json();
+  const versionByName = new Map();
+  const next = [];
+  for (const { id, filename, sha256 } of catalog) {
+    if (generation !== cloudSession || request !== catalogRequest) return;
+    let book = cloudBooks.get(id);
+    if (!book) {
+      const file = await cloudRequest("/_shared?view=file&id=" + id);
+      const data = readProject(filename, new Uint8Array(await file.arrayBuffer()));
+      if (generation !== cloudSession || request !== catalogRequest) return;
+      book = { id, sha256, data, sheetIndex: 0, reviewsReady: false };
+      cloudBooks.set(id, book);
+    }
+    const version = (versionByName.get(filename) ?? 0) + 1;
+    versionByName.set(filename, version);
+    book.version = version;
+    next.push(book);
+  }
+  if (generation !== cloudSession || request !== catalogRequest) return;
+  const previous = workbooks[activeWorkbook];
+  const updated = next.length !== workbooks.length || next.some((book, i) => book !== workbooks[i]);
+  const requested = preferred ? next.findIndex((book) => book.data.name === preferred.name && book.sha256 === preferred.sha256) : -1;
+  const keep = next.findIndex((book) => book === previous);
+  const index = requested >= 0 ? requested : keep >= 0 ? keep : next.length ? 0 : -1;
+  workbooks = next;
+  if (next[index] !== previous || !project) selectWorkbook(index);
+  else activeWorkbook = index;
+  if (updated) drawWorkbookList();
+}
+
+function saveCloudPending(employeeId = operator) {
+  return writeStorage("cloud-pending:" + employeeId, [...cloudPending]);
+}
+
+function queueCloudReview(review, previous, target) {
+  const names = ["lengthMode", "adjustment"].includes(target.name)
+    ? ["lengthMode", "adjustment"] : [target.name];
+  if (!names.some((name) => review[name] !== previous[name])) return;
+  const id = workbooks[activeWorkbook].id;
+  const key = cloudReviewKey(id, sheet.name, selected.row);
+  const changes = { ...cloudPending.get(key)?.changes };
+  for (const name of names) changes[name] = review[name];
+  cloudPending.set(key, { id, worksheet: sheet.name, row: selected.row, changes });
+  const savedLocally = saveCloudPending();
+  $("save-status").textContent = savedLocally ? "等待同步至共用線表…" : "等待同步，請先保留此頁。";
+  clearTimeout(cloudWriteTimer);
+  cloudWriteTimer = setTimeout(flushCloudReviews, 400);
+}
+
+async function flushCloudReviews() {
+  if (!cloudMode || !operator || cloudWriteRunning || !cloudPending.size) return;
+  const generation = cloudSession;
+  cloudWriteRunning = true;
+  try {
+    for (const [key, edit] of cloudPending) {
+      if (generation !== cloudSession) break;
+      try {
+        const response = await cloudRequest("/_shared", {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(edit), keepalive: true,
+        });
+        const record = await response.json();
+        if (generation !== cloudSession) break;
+        if (cloudPending.get(key) === edit) cloudPending.delete(key);
+        acceptCloudReview(edit.id, record);
+        saveCloudPending();
+        renderCloudReviews(edit.id);
+        if (edit.id === workbooks[activeWorkbook]?.id) {
+          $("save-status").textContent = cloudPending.size ? "等待同步至共用線表…" : "已同步至共用線表";
+        }
+      } catch (error) {
+        if (generation !== cloudSession) break;
+        // A withdrawn workbook may be published again. Keep its pending changes without blocking other files.
+        if (error.status === 404) continue;
+        $("save-status").textContent = "暫時無法同步，系統將重試。";
+        break;
+      }
+    }
+  } finally {
+    cloudWriteRunning = false;
+    if (generation === cloudSession && cloudPending.size) {
+      clearTimeout(cloudWriteTimer);
+      cloudWriteTimer = setTimeout(flushCloudReviews, 5000);
+    }
+  }
+}
+
+async function runCloudPoll() {
+  if (!cloudMode || !operator || document.hidden || $("import").disabled || cloudPolling) return;
+  cloudPolling = true;
+  try {
+    await refreshCloudCatalog();
+    await refreshCloudReviews();
+    await flushCloudReviews();
+  } catch (error) {
+    if ([401, 409].includes(error.status)) returnToOperatorGate("登入已過期或另一個分頁已切換工號，請重新登入。");
+  } finally {
+    cloudPolling = false;
+  }
+}
+
 function recordReview(previous, next, target) {
   let history = previous.history ?? [];
   const changes = Object.keys(auditLabels)
@@ -691,6 +881,33 @@ function reportValue(field, value) {
   if (field === "revise") return value ? "是" : "否";
   if (field === "adjustment" && value !== "") return Number(value);
   return value;
+}
+
+function returnToOperatorGate(errorText = "") {
+  if (cloudMode) {
+    clearInterval(cloudPollTimer);
+    clearTimeout(cloudWriteTimer);
+    cloudSession++;
+    cloudBooks.clear();
+    cloudReviews.clear();
+    cloudPending.clear();
+    workbooks = [];
+    selectWorkbook(-1);
+    drawWorkbookList();
+  }
+  operator = "";
+  role = "";
+  ongoingEdit = null;
+  employeeInput.value = "";
+  accessInput.value = "";
+  employeeInput.setCustomValidity("");
+  $("dashboard").hidden = true;
+  $("dashboard-header").hidden = true;
+  $("operator-gate").hidden = false;
+  $("operator-error").textContent = errorText;
+  $("operator-error").hidden = !errorText;
+  if (workbookDrawer.open) workbookDrawer.close();
+  employeeInput.focus();
 }
 
 function trackReviewEdit(entry, previous, review, target) {
@@ -819,7 +1036,12 @@ $("migration-file").addEventListener("change", async (event) => {
   }
 });
 
-$("operator-form").addEventListener("submit", (event) => {
+$("access-code-field").hidden = !cloudMode;
+accessInput.required = cloudMode;
+$("refresh-workbooks").hidden = !cloudMode;
+if (cloudMode) $("operator-hint").textContent = "請輸入工號及通行碼，開啟共用線表。";
+
+$("operator-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const employeeId = employeeInput.value.trim();
   if (!employeeId) {
@@ -827,29 +1049,85 @@ $("operator-form").addEventListener("submit", (event) => {
     employeeInput.reportValidity();
     return;
   }
-  operator = employeeId;
+  const submit = event.currentTarget.querySelector('[type="submit"]');
+  if (submit.disabled) return;
+  $("operator-error").hidden = true;
+  let actor = { employeeId, role: "" };
+  if (cloudMode) {
+    submit.disabled = true;
+    try {
+      const response = await cloudRequest("/_session", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ employeeId, code: accessInput.value }),
+      });
+      actor = await response.json();
+    } catch (error) {
+      $("operator-error").textContent = [400, 401].includes(error.status)
+        ? "工號或通行碼錯誤。" : "暫時無法登入，請重試。";
+      $("operator-error").hidden = false;
+      return;
+    } finally {
+      submit.disabled = false;
+    }
+    accessInput.value = "";
+  }
+  operator = actor.employeeId;
+  role = actor.role;
+  if (cloudMode) {
+    cloudSession++;
+    cloudPending.clear();
+    for (const [key, pending] of readStorage("cloud-pending:" + operator) ?? []) cloudPending.set(key, pending);
+    workbooks = [];
+    selectWorkbook(-1);
+    drawWorkbookList();
+    $("import").hidden = role !== "admin";
+    $("workbook-archive-hint").hidden = role !== "admin";
+    $("dashboard-empty").textContent = role === "admin"
+      ? "目前沒有共用線表。請開啟「線表檔案」並匯入 Excel。"
+      : "目前沒有共用線表。管理者匯入後會顯示在這裡。";
+  }
   track("login");
-  $("current-operator").textContent = `工號 ${operator}`;
+  $("current-operator").textContent = `工號 ${operator}${cloudMode ? (role === "admin" ? " · 管理者" : " · 使用者") : ""}`;
   $("operator-gate").hidden = true;
   $("dashboard-header").hidden = false;
   $("dashboard").hidden = false;
   workbookToggle.focus();
+  if (cloudMode) {
+    clearInterval(cloudPollTimer);
+    cloudPollTimer = setInterval(runCloudPoll, 5000);
+    message("正在讀取共用線表…");
+    try {
+      await refreshCloudCatalog();
+      message("");
+      await flushCloudReviews();
+    } catch {
+      message("無法讀取共用線表，可在側欄重新整理。", true);
+    }
+  }
 });
 employeeInput.addEventListener("input", () => employeeInput.setCustomValidity(""));
-$("switch-operator").addEventListener("click", () => {
+$("switch-operator").addEventListener("click", async () => {
   commitReviewLog();
   track("operator_switch");
-  operator = "";
-  ongoingEdit = null;
-  employeeInput.value = "";
-  employeeInput.setCustomValidity("");
-  $("dashboard").hidden = true;
-  $("dashboard-header").hidden = true;
-  $("operator-gate").hidden = false;
-  employeeInput.focus();
+  if (cloudMode) {
+    clearInterval(cloudPollTimer);
+    clearTimeout(cloudWriteTimer);
+    await flushCloudReviews();
+    try {
+      await cloudRequest("/_session", { method: "DELETE" });
+    } catch (error) {
+      if (error.status !== 409) {
+        message("暫時無法登出，請重試。", true);
+        cloudPollTimer = setInterval(runCloudPoll, 5000);
+        return;
+      }
+    }
+  }
+  returnToOperatorGate();
 });
-$("export-report").addEventListener("click", () => {
+$("export-report").addEventListener("click", async () => {
   try {
+    if (cloudMode) await refreshCloudReviews();
     exportReviewReport();
   } catch {
     message("無法匯出核對報告，請重試。", true);
@@ -860,6 +1138,9 @@ form.addEventListener("submit", (event) => event.preventDefault());
 form.addEventListener("focusout", () => {
   commitReviewLog();
   ongoingEdit = null;
+  if (cloudMode) setTimeout(() => {
+    if (selected && !form.contains(document.activeElement)) fillReviewFields(reviewFor(selected));
+  }, 0);
 });
 form.addEventListener("input", (event) => {
   if (!operator) return;
@@ -877,14 +1158,25 @@ form.addEventListener("input", (event) => {
     revise: fields.revise.checked,
     note: fields.note.value,
   };
+  if (cloudMode) {
+    const changed = ["lengthMode", "adjustment"].includes(event.target.name)
+      ? ["lengthMode", "adjustment"] : [event.target.name];
+    for (const name of Object.keys(blankReview)) {
+      if (!changed.includes(name)) review[name] = previous[name];
+    }
+  }
   const entry = recordReview(previous, review, event.target);
   reviews.set(selected.row, review);
-  const key = reviewKey(selected);
-  const saved = writeStorage(key, review);
-  if (saved) unsavedReviews.delete(key);
-  else unsavedReviews.set(key, review);
+  if (cloudMode) {
+    queueCloudReview(review, previous, event.target);
+  } else {
+    const key = reviewKey(selected);
+    const saved = writeStorage(key, review);
+    if (saved) unsavedReviews.delete(key);
+    else unsavedReviews.set(key, review);
+    $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
+  }
   trackReviewEdit(entry, previous, review, event.target);
-  $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
   updateDetail();
   drawSummary();
   drawTable();
@@ -910,10 +1202,18 @@ $("sheet").addEventListener("change", (event) => {
   const index = Number(event.target.value);
   workbooks[activeWorkbook].sheetIndex = index;
   openSheet(index);
-  if (!saveWorkbooks()) message("已切換工作表。瀏覽器無法保留這次切換。", true);
+  if (!cloudMode && !saveWorkbooks()) message("已切換工作表。瀏覽器無法保留這次切換。", true);
+});
+$("refresh-workbooks").addEventListener("click", async () => {
+  try {
+    await refreshCloudCatalog();
+    await refreshCloudReviews();
+    workbookMessage("已更新共用線表與核對結果。");
+  } catch {
+    workbookMessage("暫時無法重新整理，請重試。", true);
+  }
 });
 $("import").addEventListener("click", () => $("file").click());
-$("workbook-archive-hint").hidden = location.protocol !== "https:";
 $("file").addEventListener("change", async (event) => {
   const files = [...event.target.files];
   if (!files.length) return;
@@ -927,6 +1227,7 @@ $("file").addEventListener("change", async (event) => {
     let imported = 0;
     let archived = 0;
     let lastWorkbook = activeWorkbook;
+    let lastPublished;
     for (const file of files) {
       try {
         if (location.protocol === "https:" && file.size > maxCloudWorkbookBytes) {
@@ -935,9 +1236,11 @@ $("file").addEventListener("change", async (event) => {
         const data = await readWorkbookFile(file);
         const sha256 = await archiveWorkbook(file, importingOperator);
         if (sha256) archived++;
-        lastWorkbook = addWorkbook(data);
+        if (cloudMode) lastPublished = { name: data.name, sha256 };
+        else lastWorkbook = addWorkbook(data);
         track("workbook_import", {
-          workbook: data.name, version: workbooks[lastWorkbook].version, worksheetCount: data.sheets.length, sha256,
+          workbook: data.name, version: cloudMode ? undefined : workbooks[lastWorkbook].version,
+          worksheetCount: data.sheets.length, sha256,
         }, importingOperator);
         imported++;
       } catch (error) {
@@ -949,9 +1252,17 @@ $("file").addEventListener("change", async (event) => {
     const notices = [];
     let saved = true;
     if (imported) {
-      drawWorkbookList();
-      selectWorkbook(lastWorkbook);
-      saved = saveWorkbooks();
+      if (cloudMode) {
+        try {
+          await refreshCloudCatalog(lastPublished);
+        } catch {
+          notices.push("原檔已儲存，請重新整理以更新共用線表清單。");
+        }
+      } else {
+        drawWorkbookList();
+        selectWorkbook(lastWorkbook);
+        saved = saveWorkbooks();
+      }
       notices.push(`已匯入 ${imported} 個檔案，清單共 ${workbooks.length} 個。`);
       if (archived) notices.push(`已將 ${archived} 個原始 Excel 儲存至 Neon。`);
       if (!saved) notices.push("瀏覽器無法儲存這次匯入，請保留此頁。");
@@ -971,6 +1282,11 @@ if (trackingEnabled) {
   flushTracking();
   window.addEventListener("online", flushTracking);
   window.addEventListener("pagehide", commitReviewLog);
+}
+if (cloudMode) {
+  document.addEventListener("visibilitychange", runCloudPoll);
+  window.addEventListener("online", runCloudPoll);
+  window.addEventListener("pagehide", flushCloudReviews);
 }
 
 function initializeDashboard() {
@@ -1001,7 +1317,7 @@ function initializeDashboard() {
 }
 
 try {
-  initializeDashboard();
+  if (!cloudMode) initializeDashboard();
 } catch {
   workbooks = [];
   selectWorkbook(-1);
