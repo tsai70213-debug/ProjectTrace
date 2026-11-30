@@ -4,9 +4,11 @@ const { spawn } = require("node:child_process");
 const { appendFile, mkdir, readFile } = require("node:fs/promises");
 const { createServer, get } = require("node:http");
 const { join } = require("node:path");
+const { Readable } = require("node:stream");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createDatabase, loadDatabaseUrl } = require("./database.cjs");
 const { maxEventBytes, validateTrackingEvent } = require("./tracking-event.cjs");
+const { storeWorkbookUpload } = require("./workbook-upload.cjs");
 
 const port = 8764;
 const origin = `http://localhost:${port}`;
@@ -127,6 +129,19 @@ const server = createServer(async (request, response) => {
   if (request.headers.host !== hostname) return response.writeHead(421).end();
   const path = request.url.split("?", 1)[0];
   if (path === "/_tracking") return trackRequest(request, response);
+  if (path === "/_workbooks") {
+    if (request.method !== "POST") return response.writeHead(405, { Allow: "POST" }).end();
+    if (request.headers.origin !== origin) return response.writeHead(403).end();
+    if (!databaseUrl) {
+      request.resume();
+      return response.writeHead(204).end();
+    }
+    const incoming = new Request(origin + path, {
+      method: "POST", headers: request.headers, body: Readable.toWeb(request), duplex: "half",
+    });
+    const result = await storeWorkbookUpload(incoming, getDatabase);
+    return response.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
+  }
   if (request.method !== "GET" && request.method !== "HEAD") {
     return response.writeHead(405, { Allow: "GET, HEAD" }).end();
   }

@@ -23,6 +23,7 @@ const taipeiTime = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeSt
 const storagePrefix = "wiring-review-v1:";
 const trackingPrefix = "wiring-tracking-outbox:";
 const trackingEnabled = location.protocol === "https:" || (location.hostname === "localhost" && location.protocol === "http:");
+const maxCloudWorkbookBytes = 4_000_000;
 const number = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 6 });
 const normalized = (value) => String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 
@@ -627,6 +628,29 @@ async function readWorkbookFile(file) {
   return readProject(file.name, bytes);
 }
 
+async function archiveWorkbook(file, employeeId) {
+  if (!trackingEnabled) return null;
+  let response;
+  try {
+    response = await fetch("/_workbooks", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Workbook-Name": encodeURIComponent(file.name),
+        "X-Employee-Id": encodeURIComponent(employeeId),
+      },
+      body: file,
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch {
+    throw new Error("無法將 Excel 儲存至 Neon，請重試。");
+  }
+  if (response.status === 204 && location.hostname === "localhost") return null;
+  if (response.status === 413) throw new Error("檔案超過 Neon 匯入上限 4 MB。");
+  if (response.status !== 201) throw new Error("無法將 Excel 儲存至 Neon，請重試。");
+  return (await response.json()).sha256;
+}
+
 function message(text, isError = false) {
   const target = $("message");
   target.textContent = text;
@@ -889,6 +913,7 @@ $("sheet").addEventListener("change", (event) => {
   if (!saveWorkbooks()) message("已切換工作表。瀏覽器無法保留這次切換。", true);
 });
 $("import").addEventListener("click", () => $("file").click());
+$("workbook-archive-hint").hidden = location.protocol !== "https:";
 $("file").addEventListener("change", async (event) => {
   const files = [...event.target.files];
   if (!files.length) return;
@@ -900,17 +925,23 @@ $("file").addEventListener("change", async (event) => {
   try {
     const failures = [];
     let imported = 0;
+    let archived = 0;
     let lastWorkbook = activeWorkbook;
     for (const file of files) {
       try {
+        if (location.protocol === "https:" && file.size > maxCloudWorkbookBytes) {
+          throw new Error("檔案超過 Neon 匯入上限 4 MB。");
+        }
         const data = await readWorkbookFile(file);
+        const sha256 = await archiveWorkbook(file, importingOperator);
+        if (sha256) archived++;
         lastWorkbook = addWorkbook(data);
         track("workbook_import", {
-          workbook: data.name, version: workbooks[lastWorkbook].version, worksheetCount: data.sheets.length,
+          workbook: data.name, version: workbooks[lastWorkbook].version, worksheetCount: data.sheets.length, sha256,
         }, importingOperator);
         imported++;
       } catch (error) {
-        const detail = /^找不到|^請選擇/.test(error.message) ? error.message : "無法讀取這份 Excel。";
+        const detail = /^(找不到|請選擇|檔案超過|無法將 Excel 儲存)/.test(error.message) ? error.message : "無法讀取這份 Excel。";
         failures.push(`${file.name}：${detail}`);
         track("workbook_import_failed", { workbook: file.name, message: detail }, importingOperator);
       }
@@ -922,6 +953,7 @@ $("file").addEventListener("change", async (event) => {
       selectWorkbook(lastWorkbook);
       saved = saveWorkbooks();
       notices.push(`已匯入 ${imported} 個檔案，清單共 ${workbooks.length} 個。`);
+      if (archived) notices.push(`已將 ${archived} 個原始 Excel 儲存至 Neon。`);
       if (!saved) notices.push("瀏覽器無法儲存這次匯入，請保留此頁。");
     }
     const result = [...notices, ...failures].join(" ");

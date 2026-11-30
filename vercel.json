@@ -6,6 +6,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/_tracking", "destination": "/api/tracking" },
+    { "source": "/_workbooks", "destination": "/api/workbooks" },
     { "source": "/_health/database", "destination": "/api/database-health" }
   ]
 }
