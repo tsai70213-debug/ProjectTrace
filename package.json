@@ -1,0 +1,14 @@
+{
+  "name": "projecttrace",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node wiring-demo/server.cjs --start",
+    "db:check": "node wiring-demo/server.cjs --check-db"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.1"
+  }
+}

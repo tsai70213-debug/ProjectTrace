@@ -4,13 +4,22 @@
 
 ## 啟動
 
-1. 安裝 Node.js。
+1. 安裝 Node.js 22 以上版本，並在專案根目錄執行 `npm ci`。
 2. 在 Windows 檔案總管雙擊 `wiring-demo/start-local.cmd`，或在專案根目錄執行 `node wiring-demo/server.cjs --start`。
 3. 開啟 [localhost:8764](http://localhost:8764/)，輸入工號後即可操作。
 
+## Neon 連線
+
+1. 開啟 Neon 專案的 **Connect** 視窗，複製 PostgreSQL 連線字串。[Neon 官方連線說明](https://neon.com/docs/connect/connect-from-any-app)
+2. 將 `.env.example` 複製為專案根目錄的 `.env.local`，填入 `DATABASE_URL`。這個檔案已由 Git 忽略。也可使用同名環境變數。
+3. 執行 `npm run db:check`。看到 `Neon: connected` 後，重新啟動本機服務。可開啟 [資料庫健康檢查](http://localhost:8764/_health/database) 確認執行中的服務已讀到設定。
+
+設定 Neon 後，新操作事件會寫入 `public.projecttrace_tracking_events`，並繼續記錄在本機 `tracking.log`。首次寫入會建立資料表，連線帳號需有建表及寫入權限。Neon 暫時無法寫入時，瀏覽器會重試。既有紀錄留在本機檔案，匯入的 Excel 線表及核對資料仍存於瀏覽器。
+
 ## 操作
 
-- 「匯入 Excel」可一次選取多份 `.xls` 或 `.xlsx` 線表。匯入格式須包含 NO、線名、前接頭與長度欄位。
+- 開啟「線表檔案」側欄後，按「匯入 Excel」可一次選取多份 `.xls` 或 `.xlsx` 線表。匯入格式須包含 NO、線名、前接頭與長度欄位。
+- 按線表旁的「移除」並確認，即可將該線表從清單移除。原始 Excel 與已儲存的核對紀錄會保留。
 - 在「線表檔案」側欄切換來源，再從備線清單選取一筆，查看兩端接頭、剝線長與線材示意圖。
 - 記錄線長是否需要增減、接線核對結果與現場備註。「匯出核對報告」會下載含操作工號與修改履歷的 Excel。
 - 核對資料儲存在目前瀏覽器。透過 localhost 使用時，服務也會將操作事件追加到 `wiring-demo/logs/tracking.log`。

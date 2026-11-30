@@ -1,5 +1,25 @@
 # 推送紀錄
 
+## 第 2 次推送（2026-11-30）
+
+分支 `main`
+
+- 本機服務可選擇將新追蹤事件同步寫入 Neon，並提供資料庫健康檢查。
+- 將 Excel 匯入移到線表側欄，新增移除確認、移除追蹤事件及空清單畫面。同名檔案會沿用獨立的版本編號。
+
+變更檔案
+
+- 新增 `.env.example`、`package.json`、`package-lock.json` 與 `wiring-demo/database.cjs`，提供空白連線設定範例、依賴鎖定及 Neon 資料存取。
+- 更新 `wiring-demo/server.cjs`、`app.js`、`index.html` 與 `styles.css`，整合事件寫入和線表側欄操作。
+- 更新 `README.md` 與 `PUSH_LOG.md`，記錄啟動、連線設定、操作及推送歷程。
+
+檢核
+
+- [x] 掃描待提交內容，未發現 API 金鑰、權杖或含帳密的連線字串。
+- [x] 通過 `npm ci`、JavaScript 語法及 Git 待提交差異檢查。
+- [x] 以 `npm run db:check` 確認 Neon 連線，並在 Chrome 驗證匯入、取消移除、移除、空清單保留、再匯入及本機追蹤紀錄。Neon 端的事件實際寫入未納入本次測試。
+- [ ] 已推送至 GitHub 並與遠端分支核對。
+
 ## 第 1 次推送（2026-11-27）
 
 分支 `main`

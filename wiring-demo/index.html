@@ -49,15 +49,14 @@
         </div>
         <div class="file-box">
           <div class="file-info"><span class="file-label">來源工作簿</span><strong id="file-name"></strong></div>
-          <button class="button primary" id="import" type="button">匯入 Excel</button>
-          <input type="file" id="file" accept=".xls,.xlsx" multiple hidden>
         </div>
       </div>
       <p id="message" class="message" role="status" hidden></p>
     </div>
   </header>
   <main class="shell" id="dashboard" hidden>
-    <section class="overview" aria-label="核對進度">
+    <p id="dashboard-empty" class="panel empty" hidden>目前沒有線表。請開啟「線表檔案」並匯入 Excel。</p>
+    <section id="overview" class="overview" aria-label="核對進度">
       <div class="metric progress-metric">
         <span class="metric-label">全部線材</span>
         <strong id="count-total">0</strong>
@@ -68,7 +67,7 @@
       <div class="metric"><span class="metric-label"><i class="dot complete"></i>已確認</span><strong id="count-complete">0</strong></div>
       <div class="metric"><span class="metric-label"><i class="dot revise"></i>需修改</span><strong id="count-revise">0</strong></div>
     </section>
-    <div class="workspace">
+    <div class="workspace" id="workspace">
       <div class="left-column">
         <section class="panel list-panel" aria-labelledby="list-title">
           <div class="panel-head">
@@ -172,8 +171,13 @@
         <div><h2 id="workbook-title">線表檔案</h2><p id="workbook-count" class="muted"></p></div>
         <button class="drawer-close" id="workbook-close" type="button" autofocus>收合</button>
       </div>
+      <div class="workbook-actions">
+        <button class="button primary" id="import" type="button">匯入 Excel</button>
+        <input type="file" id="file" accept=".xls,.xlsx" multiple hidden>
+        <p id="workbook-message" class="workbook-message" role="status"></p>
+      </div>
       <ul id="workbook-list" class="workbook-list"></ul>
-      <p id="workbook-empty" class="empty" hidden>請匯入 Excel 線表。</p>
+      <p id="workbook-empty" class="empty" hidden>目前沒有線表。</p>
     </nav>
   </dialog>
 </body>

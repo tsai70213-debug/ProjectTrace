@@ -5,6 +5,7 @@ const { appendFile, mkdir, readFile } = require("node:fs/promises");
 const { createServer, get } = require("node:http");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
+const { createDatabase, loadDatabaseUrl } = require("./database.cjs");
 
 const port = 8764;
 const origin = `http://localhost:${port}`;
@@ -12,8 +13,10 @@ const hostname = "localhost:" + port;
 const service = "wiring-demo-local-v1";
 const logDirectory = join(__dirname, "logs");
 const logPath = join(logDirectory, "tracking.log");
-const trackedActions = new Set(["login", "operator_switch", "workbook_import", "workbook_import_failed", "review_changed", "report_export"]);
+const trackedActions = new Set(["login", "operator_switch", "workbook_import", "workbook_import_failed", "workbook_remove", "review_changed", "report_export"]);
 const maxEventBytes = 32 * 1024;
+const databaseUrl = loadDatabaseUrl();
+let database;
 let logWrites = Promise.resolve();
 const recordedEvents = new Set();
 const assets = new Map([
@@ -36,6 +39,20 @@ function appendTracking(event) {
   return writing;
 }
 
+function getDatabase() {
+  return database ??= createDatabase(databaseUrl);
+}
+
+async function databaseStatus() {
+  if (!databaseUrl) return "not_configured";
+  try {
+    await getDatabase().check();
+    return "connected";
+  } catch {
+    return "unavailable";
+  }
+}
+
 async function trackRequest(request, response) {
   if (request.method !== "POST") return response.writeHead(405, { Allow: "POST" }).end();
   if (request.headers.origin !== origin) return response.writeHead(403).end();
@@ -55,20 +72,27 @@ async function trackRequest(request, response) {
     return response.writeHead(400).end();
   }
   if (!event || !trackedActions.has(event.action)
-    || typeof event.id !== "string" || !/^[\da-f-]{36}$/i.test(event.id)
+    || typeof event.id !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(event.id)
     || typeof event.employeeId !== "string" || !event.employeeId.trim() || event.employeeId.length > 40
     || typeof event.time !== "string" || event.time.length !== 24 || !Number.isFinite(Date.parse(event.time))
     || !event.details || typeof event.details !== "object" || Array.isArray(event.details)) {
     return response.writeHead(400).end();
   }
+  const { id, time, action, employeeId, details } = event;
+  const entry = { id, time, action, employeeId, details };
   try {
-    const { id, time, action, employeeId, details } = event;
-    await appendTracking({ id, time, action, employeeId, details });
-    return response.writeHead(204).end();
+    await appendTracking(entry);
   } catch (error) {
     console.error(`Could not write ${logPath}: ${error.message}`);
     return response.writeHead(503).end();
   }
+  try {
+    if (databaseUrl) await getDatabase().appendTracking(entry);
+  } catch {
+    console.error("Could not save tracking event to Neon.");
+    return response.writeHead(503).end();
+  }
+  return response.writeHead(204).end();
 }
 
 function probeServer() {
@@ -115,6 +139,11 @@ const server = createServer(async (request, response) => {
     return response.writeHead(405, { Allow: "GET, HEAD" }).end();
   }
   if (path === "/_health") return response.writeHead(200, { "Content-Type": "text/plain" }).end(service);
+  if (path === "/_health/database") {
+    const status = await databaseStatus();
+    return response.writeHead(status === "connected" ? 200 : 503, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ status }));
+  }
   const asset = assets.get(path);
   if (!asset) return response.writeHead(404).end();
   try {
@@ -126,7 +155,12 @@ const server = createServer(async (request, response) => {
   }
 });
 
-if (process.argv.includes("--start")) {
+if (process.argv.includes("--check-db")) {
+  databaseStatus().then((status) => {
+    console.log(`Neon: ${status}`);
+    if (status !== "connected") process.exitCode = 1;
+  });
+} else if (process.argv.includes("--start")) {
   ensureServer().catch(async (error) => {
     console.error(error.message);
     process.exitCode = 1;

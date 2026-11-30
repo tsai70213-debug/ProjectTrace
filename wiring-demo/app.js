@@ -5,6 +5,7 @@ const form = $("review");
 const fields = form.elements;
 const workbookDrawer = $("workbook-drawer");
 const workbookToggle = $("workbook-toggle");
+const workbookList = $("workbook-list");
 const employeeInput = $("employee-id");
 const statuses = { pending: "待核對", complete: "已確認", revise: "需修改" };
 const blankReview = { lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" };
@@ -31,6 +32,7 @@ let selected;
 let reviews = new Map();
 const unsavedReviews = new Map();
 let workbooks = [];
+let workbookVersions = new Map();
 let activeWorkbook = -1;
 let operator = "";
 let ongoingEdit = null;
@@ -523,30 +525,78 @@ function addWorkbook(data, sheetIndex = 0) {
     const existing = matches.find((item) => JSON.stringify(item.data.sheets) === sheets);
     if (existing) return workbooks.indexOf(existing);
   }
-  workbooks.push({ data, sheetIndex, version: matches.length + 1 });
+  // Keep version numbers unique so a new import cannot pick up another version's reviews.
+  const version = (workbookVersions.get(data.name) ?? 0) + 1;
+  workbookVersions.set(data.name, version);
+  workbooks.push({ data, sheetIndex, version });
   return workbooks.length - 1;
 }
 
-function saveWorkbooks() {
-  return writeStorage("workbooks", { workbooks, activeWorkbook });
+function saveWorkbooks(list = workbooks, index = activeWorkbook) {
+  return writeStorage("workbooks", {
+    workbooks: list, activeWorkbook: index, versions: [...workbookVersions],
+  });
 }
 
 function selectWorkbook(index) {
   activeWorkbook = index;
   const workbook = workbooks[index];
-  openProject(workbook.data, workbook.sheetIndex);
-  [...$("workbook-list").querySelectorAll("button")].forEach((button, i) => {
+  $("overview").hidden = !workbook;
+  $("workspace").hidden = !workbook;
+  $("dashboard-empty").hidden = Boolean(workbook);
+  if (workbook) {
+    openProject(workbook.data, workbook.sheetIndex);
+  } else {
+    project = sheet = selected = undefined;
+    reviews.clear();
+    $("model").textContent = "現場接線核對";
+    $("file-name").textContent = "尚無線表";
+    $("part").textContent = "";
+    $("revision").textContent = "";
+    $("export-report").disabled = true;
+  }
+  workbookList.querySelectorAll(".workbook-select").forEach((button, i) => {
     button.setAttribute("aria-pressed", String(i === index));
   });
+}
+
+function workbookMessage(text, isError = false) {
+  const status = $("workbook-message");
+  status.textContent = text;
+  status.classList.toggle("error", isError);
+}
+
+function removeWorkbook(index) {
+  const { data, version } = workbooks[index];
+  const title = version > 1 ? `${data.name}（版本 ${version}）` : data.name;
+  if (!window.confirm(`確定要從線表清單移除「${title}」？\n原始 Excel 和已儲存的核對紀錄會保留。`)) return;
+
+  const remaining = workbooks.filter((_, i) => i !== index);
+  let next = activeWorkbook;
+  if (index === activeWorkbook) next = Math.min(index, remaining.length - 1);
+  else if (index < activeWorkbook) next--;
+
+  if (!saveWorkbooks(remaining, next)) {
+    workbookMessage("瀏覽器無法儲存變更，線表仍保留在清單中。", true);
+    return;
+  }
+  workbooks = remaining;
+  if (index === activeWorkbook) selectWorkbook(next);
+  else activeWorkbook = next;
+  drawWorkbookList();
+  workbookMessage(`已移除「${title}」。`);
+  track("workbook_remove", { workbook: data.name, version });
+  (workbookList.querySelector('[aria-pressed="true"]') ?? $("import")).focus();
 }
 
 function drawWorkbookList() {
   $("workbook-count").textContent = `${workbooks.length} 個`;
   $("workbook-empty").hidden = workbooks.length > 0;
-  $("workbook-list").replaceChildren(...workbooks.map(({ data, version }, index) => {
+  workbookList.replaceChildren(...workbooks.map(({ data, version }, index) => {
     const item = node("li", "");
-    const button = node("button", "");
+    const button = node("button", "", "workbook-select");
     button.type = "button";
+    button.setAttribute("aria-pressed", String(index === activeWorkbook));
     const wires = data.sheets.reduce((count, item) => count + item.wires.length, 0);
     const meta = version > 1 ? `版本 ${version} · ${wires} 筆線材` : `${wires} 筆線材`;
     button.append(node("strong", data.name), node("span", meta));
@@ -558,7 +608,12 @@ function drawWorkbookList() {
       }
       workbookDrawer.close();
     });
-    item.append(button);
+    const remove = node("button", "移除", "workbook-remove");
+    remove.type = "button";
+    const versionLabel = version > 1 ? `（版本 ${version}）` : "";
+    remove.setAttribute("aria-label", `移除線表 ${data.name}${versionLabel}`);
+    remove.addEventListener("click", () => removeWorkbook(index));
+    item.append(button, remove);
     return item;
   }));
 }
@@ -840,6 +895,8 @@ $("file").addEventListener("change", async (event) => {
   const importingOperator = operator;
   event.target.value = "";
   $("import").disabled = true;
+  workbookList.inert = true;
+  workbookMessage("正在讀取 Excel…");
   try {
     const failures = [];
     let imported = 0;
@@ -867,8 +924,12 @@ $("file").addEventListener("change", async (event) => {
       notices.push(`已匯入 ${imported} 個檔案，清單共 ${workbooks.length} 個。`);
       if (!saved) notices.push("瀏覽器無法儲存這次匯入，請保留此頁。");
     }
-    message([...notices, ...failures].join(" "), failures.length > 0 || !saved);
+    const result = [...notices, ...failures].join(" ");
+    const hasError = failures.length > 0 || !saved;
+    workbookMessage(result, hasError);
+    message(workbookDrawer.open ? "" : result, hasError);
   } finally {
+    workbookList.inert = false;
     $("import").disabled = false;
   }
 });
@@ -882,10 +943,16 @@ if (trackingEnabled) {
 
 function initializeDashboard() {
   const saved = readStorage("workbooks");
-  let index;
-  if (saved?.workbooks?.[saved.activeWorkbook]?.data?.sheets?.length) {
+  let index = -1;
+  workbookVersions = new Map();
+  if (Array.isArray(saved?.workbooks)
+    && (!saved.workbooks.length || saved.workbooks[saved.activeWorkbook]?.data?.sheets?.length)) {
     workbooks = saved.workbooks;
-    index = saved.activeWorkbook;
+    if (workbooks.length) index = saved.activeWorkbook;
+    workbookVersions = new Map(saved.versions ?? []);
+    for (const { data, version } of workbooks) {
+      workbookVersions.set(data.name, Math.max(version, workbookVersions.get(data.name) ?? 0));
+    }
   } else {
     workbooks = [];
     const { name, base64 } = window.demoWorkbook;
@@ -904,7 +971,8 @@ function initializeDashboard() {
 try {
   initializeDashboard();
 } catch {
+  workbooks = [];
+  selectWorkbook(-1);
   drawWorkbookList();
   message("載入展示資料失敗，請重新匯入 Excel。", true);
-  $("empty-detail").hidden = false;
 }
