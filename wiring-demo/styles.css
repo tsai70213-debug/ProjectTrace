@@ -81,6 +81,40 @@ h1 { font-size: clamp(1.8rem, 3.65vw, 3.1rem); line-height: 1.15; margin: 8px 0 
 .overview { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 13px; margin: -22px 0 22px; position: relative; }
 .masthead:has(.message:not([hidden])) + main .overview { margin-top: 14px; }
 .metric, .panel { background: var(--white); border: 1px solid var(--border); border-radius: 13px; box-shadow: 0 6px 22px #23394d08; }
+.view-tabs { position: relative; display: flex; gap: 4px; margin: -22px 0 16px; padding: 4px 8px; background: var(--white); border: 1px solid var(--border); border-radius: 12px; }
+.view-tabs button { position: relative; flex: none; min-height: 44px; padding: 0 14px; border: 0; background: transparent; color: var(--muted); font-weight: 700; }
+.view-tabs [aria-selected="true"] { color: var(--accent); }
+.view-tabs [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 8px 1px; border-block-end: 3px solid currentColor; }
+.view-tabs:not([hidden]) + #review-view .overview { margin-top: 0; }
+.masthead:has(.message:not([hidden])) + main .view-tabs { margin-top: 14px; }
+.statistics-layout { padding-bottom: 28px; }
+.statistics-head { flex-wrap: wrap; align-items: flex-start; }
+.statistics-scope { margin: 20px 0 9px; overflow-wrap: anywhere; }
+.statistics-charts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 12px; align-items: start; }
+.statistics-card { min-width: 0; margin: 0; padding: 16px; }
+.statistics-card h3, .statistics-section h3 { font-size: 1rem; }
+.statistics-pie-layout { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px; padding-top: 12px; }
+.statistics-pie { flex: 0 0 auto; width: min(132px, 100%); aspect-ratio: 1; border-radius: 50%; background: var(--statistics-slices, #e4ebf2); }
+.statistics-legend { flex: 1 0 124px; margin: 0; }
+.statistics-legend div { display: flex; gap: 10px; justify-content: space-between; padding: 5px 0; font-size: .875rem; }
+.statistics-legend dt { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.statistics-legend dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.statistics-line { display: block; width: 100%; height: 164px; }
+.statistics-dates summary { width: fit-content; padding: 8px 0; color: var(--accent); }
+.statistics-section { margin-top: 12px; }
+.statistics-control { padding: 0 16px 10px; }
+.statistics-section .statistics-control { padding-top: 8px; }
+.statistics-table { overflow: auto; max-height: 440px; }
+.statistics-table tbody th { position: static; background: transparent; color: inherit; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.statistics-table td { white-space: normal; overflow-wrap: anywhere; }
+.statistics-table td ul { margin: 0; padding-inline-start: 1.2rem; }
+.statistics-table .muted { display: block; }
+.statistics-book { min-height: 44px; padding: 0 4px; border: 0; color: var(--accent); background: transparent; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
+.statistics-book[aria-pressed="true"], #statistics-all[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .25em; }
+.statistics-needs-revision { color: var(--revise); font-weight: 750; }
+@media (max-width: 680px) {
+  .statistics-charts { grid-template-columns: minmax(0, 1fr); }
+}
 .metric { min-height: 114px; padding: 15px 18px; display: grid; align-content: start; gap: 2px; }
 .metric-label { color: var(--muted); display: flex; align-items: center; gap: 7px; font-size: .875rem; font-weight: 650; }
 .metric > strong { font-size: 2rem; line-height: 1.16; font-variant-numeric: tabular-nums; }
@@ -118,7 +152,12 @@ progress::-moz-progress-bar { background: var(--accent); }
   box-shadow: 8px 0 40px #102a4255;
   overflow: hidden;
 }
-.workbook-drawer::backdrop { background: #0c23396b; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop {
+  background: #0c23396b;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
 .report-dialog {
   width: min(460px, calc(100% - 24px));
   max-height: calc(100dvh - 24px);
@@ -129,7 +168,6 @@ progress::-moz-progress-bar { background: var(--accent); }
   color: inherit;
   box-shadow: 0 12px 50px #102a4255;
 }
-.report-dialog::backdrop { background: #0c23396b; }
 #report-options { margin: 0; min-width: 0; padding: 0 20px; border: 0; }
 .report-workbooks { max-height: min(42dvh, 330px); overflow: auto; overscroll-behavior: contain; padding: 4px; }
 .report-option { display: flex; min-height: 44px; align-items: center; gap: 9px; padding: 6px 8px; cursor: pointer; overflow-wrap: anywhere; }

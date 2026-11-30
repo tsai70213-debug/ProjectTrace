@@ -994,6 +994,7 @@ function auditLabel(name) {
 }
 
 function returnToOperatorGate(errorText = "") {
+  adminStatistics.setEnabled(false);
   if (reportDialog.open) closeReportDialog();
   if (cloudMode) {
     cloudSession++;
@@ -1188,7 +1189,7 @@ async function prepareOriginalReport(book, signal) {
           const updated = originalLengthValue(cell, worksheet.headers[worksheet.length], delta);
           if (updated !== cell.v) edits.set(address, updated);
         } catch (error) {
-          throw new Error(`「${book.data.name}」${worksheet.name} 的 ${address} 無法寫入。 ${error.message}`);
+          throw new Error(`「${book.data.name}」${worksheet.name} 的 ${address} 無法寫入。 ${error.message}`, { cause: error });
         }
       }
     }
@@ -1200,7 +1201,7 @@ async function prepareOriginalReport(book, signal) {
   try {
     updated = workbookExport.patch(bytes, source, changes);
   } catch (error) {
-    throw new Error(`「${book.data.name}」無法依原格式匯出。 ${error.message}`);
+    throw new Error(`「${book.data.name}」無法依原格式匯出。 ${error.message}`, { cause: error });
   }
   return {
     name: name.replace(/(\.xlsx?)$/i, `${version}_核對後$1`),
@@ -1318,6 +1319,7 @@ $("operator-form").addEventListener("submit", async (event) => {
   }
   operator = actor.employeeId;
   role = actor.role;
+  adminStatistics.setEnabled(cloudMode ? role === "admin" : operator.toLowerCase() === "m6466");
   if (cloudMode) {
     cloudSession++;
     cloudPending.clear();
@@ -1403,9 +1405,8 @@ reportOptions.addEventListener("change", (event) => {
   updateReportSelection();
 });
 $("report-cancel").addEventListener("click", closeReportDialog);
-reportDialog.addEventListener("cancel", (event) => {
-  event.preventDefault();
-  closeReportDialog();
+reportDialog.addEventListener("cancel", () => {
+  reportRequest?.abort();
 });
 $("report-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1493,11 +1494,24 @@ workbookToggle.addEventListener("click", () => {
   workbookDrawer.querySelector('[aria-pressed="true"]')?.focus();
 });
 $("workbook-close").addEventListener("click", () => workbookDrawer.close());
-workbookDrawer.addEventListener("click", (event) => {
-  if (event.target !== workbookDrawer) return;
-  const bounds = workbookDrawer.getBoundingClientRect();
-  if (event.clientX < bounds.left || event.clientX >= bounds.right) workbookDrawer.close();
-});
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  let backdropPointer = null;
+  const isOutsideDrawer = ({ clientX, clientY }) => {
+    const { left, right, top, bottom } = workbookDrawer.getBoundingClientRect();
+    return clientX < left || clientX >= right || clientY < top || clientY >= bottom;
+  };
+  workbookDrawer.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary) backdropPointer = isOutsideDrawer(event) ? event.pointerId : null;
+  });
+  workbookDrawer.addEventListener("pointerup", (event) => {
+    if (event.pointerId !== backdropPointer) return;
+    backdropPointer = null;
+    if (isOutsideDrawer(event)) workbookDrawer.close();
+  });
+  workbookDrawer.addEventListener("pointercancel", (event) => {
+    if (event.pointerId === backdropPointer) backdropPointer = null;
+  });
+}
 workbookDrawer.addEventListener("close", () => {
   workbookToggle.setAttribute("aria-expanded", "false");
 });

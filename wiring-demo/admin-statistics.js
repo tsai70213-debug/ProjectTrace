@@ -1,0 +1,345 @@
+"use strict";
+
+const adminStatistics = (() => {
+  const get = (id) => document.getElementById(id);
+  const tabList = get("admin-views");
+  const tabs = [get("review-tab"), get("statistics-tab")];
+  const panels = [get("review-view"), get("statistics-view")];
+  const nativeFocus = "focusGroup" in HTMLElement.prototype;
+  const refreshButton = get("statistics-refresh");
+  const status = get("statistics-status");
+  const allButton = get("statistics-all");
+  const booksBody = get("statistics-books");
+  const more = get("statistics-more");
+  const canvas = get("statistics-line");
+  const palette = { revise: "#ab4a25", pending: "#6886a3", complete: "#087574" };
+  const order = Object.keys(palette);
+  const historyPageSize = 50;
+  const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short" });
+  const percentage = new Intl.NumberFormat("zh-TW", { style: "percent", maximumFractionDigits: 1 });
+  let request;
+  let books = [];
+  let scope = null;
+  let history = [];
+  let historyLimit = historyPageSize;
+  let trend = [];
+
+  function setView(index) {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === index));
+      tab.toggleAttribute("focusgroupstart", i === index);
+      if (!nativeFocus) tab.tabIndex = i === index ? 0 : -1;
+      panels[i].hidden = i !== index;
+    });
+  }
+
+  function setEnabled(enabled) {
+    request?.abort();
+    request = undefined;
+    refreshButton.disabled = false;
+    books = [];
+    scope = null;
+    clearResults();
+    tabList.hidden = !enabled;
+    if (enabled) {
+      panels[0].setAttribute("role", "tabpanel");
+      panels[0].setAttribute("aria-labelledby", tabs[0].id);
+    } else {
+      panels[0].removeAttribute("role");
+      panels[0].removeAttribute("aria-labelledby");
+    }
+    setView(0);
+  }
+
+  function emptyCounts() {
+    return { pending: 0, complete: 0, revise: 0 };
+  }
+
+  function summarize(workbook, records) {
+    const counts = emptyCounts();
+    const entries = [];
+    const issues = [];
+    for (const worksheet of workbook.data.sheets) {
+      for (const wire of worksheet.wires) {
+        const saved = records?.get(cloudReviewKey(workbook.id, worksheet.name, wire.row));
+        const review = records ? { ...blankReview, ...saved?.review_data, history: saved?.history }
+          : loadReview(wire, worksheet, false, workbook);
+        const state = statusOf(wire, review);
+        counts[state]++;
+        if (state !== "revise" && !review.history?.length) continue;
+        const line = { workbook, worksheet, wire, review };
+        if (state === "revise") issues.push(line);
+        for (const event of review.history ?? []) {
+          const date = new Date(event.at);
+          if (Number.isFinite(date.getTime()) && event.changes?.length) entries.push({ ...line, event, date });
+        }
+      }
+    }
+    return { workbook, counts, entries, issues };
+  }
+
+  function clearResults() {
+    get("statistics-data").hidden = true;
+    get("statistics-detail").hidden = true;
+    for (const id of ["statistics-books", "statistics-issues", "statistics-history", "statistics-days", "statistics-legend"]) {
+      get(id).replaceChildren();
+    }
+    trend = [];
+  }
+
+  async function refresh() {
+    if (tabList.hidden || request) return;
+    const pending = new AbortController();
+    request = pending;
+    refreshButton.disabled = true;
+    status.textContent = "正在讀取線表統計…";
+    try {
+      let records;
+      if (cloudMode) {
+        const [response] = await Promise.all([
+          cloudRequest("/_shared?view=statistics", { signal: pending.signal }),
+          refreshCloudCatalog(),
+        ]);
+        const data = await response.json();
+        records = new Map(data.map((record) => [cloudReviewKey(record.workbook_id, record.worksheet, record.row_number), record]));
+      }
+      if (pending.signal.aborted) return;
+      books = workbooks.map((book) => summarize(book, records)).sort((a, b) =>
+        b.counts.revise - a.counts.revise || a.workbook.data.name.localeCompare(b.workbook.data.name, "zh-TW")
+        || a.workbook.version - b.workbook.version);
+      if (!books.some(({ workbook }) => workbook === scope)) scope = null;
+      drawBooks();
+      historyLimit = historyPageSize;
+      drawScope();
+      get("statistics-data").hidden = !books.length;
+      get("statistics-detail").hidden = !books.length;
+      status.textContent = books.length
+        ? `${books.length} 份線表，${books.filter(({ counts }) => counts.revise > 0).length} 份有待修改線材`
+        : "目前沒有可統計的線表。";
+    } catch (error) {
+      pending.abort();
+      if (request === pending && (!cloudMode || !cloudSignInRequired(error))) {
+        status.textContent = "無法更新線表統計，請重新整理。";
+      }
+    } finally {
+      if (request === pending) {
+        request = undefined;
+        refreshButton.disabled = false;
+      }
+    }
+  }
+
+  function bookLabel(book) {
+    return `${book.data.name}（版本 ${book.version}）`;
+  }
+
+  function addRow(body, cells) {
+    const row = node("tr", "");
+    for (const [index, value] of cells.entries()) {
+      const cell = node(index === 0 ? "th" : "td", "");
+      if (index === 0) cell.scope = "row";
+      cell.append(value);
+      row.append(cell);
+    }
+    body.append(row);
+    return row;
+  }
+
+  function drawBooks() {
+    booksBody.replaceChildren();
+    for (const { workbook, counts } of books) {
+      const button = node("button", bookLabel(workbook), "statistics-book");
+      button.type = "button";
+      button.addEventListener("click", () => selectScope(workbook));
+      const row = addRow(booksBody, [button, ...order.map((state) => number.format(counts[state]))]);
+      if (counts.revise) row.cells[1].classList.add("statistics-needs-revision");
+    }
+  }
+
+  function selectScope(workbook) {
+    scope = workbook;
+    historyLimit = historyPageSize;
+    drawScope();
+  }
+
+  function drawScope() {
+    allButton.setAttribute("aria-pressed", String(!scope));
+    booksBody.querySelectorAll("button").forEach((button, index) => {
+      button.setAttribute("aria-pressed", String(books[index].workbook === scope));
+    });
+    get("statistics-scope-title").textContent = scope ? bookLabel(scope) : "全部線表";
+    const included = scope ? books.filter(({ workbook }) => workbook === scope) : books;
+    const counts = emptyCounts();
+    for (const book of included) for (const state of order) counts[state] += book.counts[state];
+    drawPie(counts);
+    drawIssues(included.flatMap(({ issues }) => issues));
+    history = included.flatMap(({ entries }) => entries).sort((a, b) => b.date - a.date);
+    drawHistory();
+    drawTrend();
+  }
+
+  function drawPie(counts) {
+    const total = order.reduce((sum, state) => sum + counts[state], 0);
+    const legend = get("statistics-legend");
+    legend.replaceChildren();
+    let end = 0;
+    const stops = [];
+    for (const state of order) {
+      const part = total ? counts[state] / total : 0;
+      if (part) {
+        const start = end;
+        end = Math.min(100, end + part * 100);
+        stops.push(`${palette[state]} ${start}% ${end}%`);
+      }
+      const entry = node("div", "");
+      const label = node("dt", "");
+      const chip = node("i", "", "dot");
+      chip.style.backgroundColor = palette[state];
+      chip.setAttribute("aria-hidden", "true");
+      label.append(chip, statuses[state]);
+      entry.append(label, node("dd", `${number.format(counts[state])} 筆 · ${percentage.format(part)}`));
+      legend.append(entry);
+    }
+    const pie = get("statistics-pie");
+    if (!stops.length) pie.style.removeProperty("--statistics-slices");
+    else pie.style.setProperty("--statistics-slices", stops.length === 1 ? stops[0].split(" ")[0] : `conic-gradient(${stops.join(", ")})`);
+  }
+
+  function sourceLabel({ workbook, worksheet, wire }) {
+    const field = node("div", bookLabel(workbook));
+    const serial = wire.cells[worksheet.serial];
+    const name = wire.cells[worksheet.wireName];
+    field.append(node("span", [worksheet.name, `線號 ${serial}`, name].filter(Boolean).join(" · "), "muted"));
+    return field;
+  }
+
+  function drawIssues(issues) {
+    const body = get("statistics-issues");
+    body.replaceChildren();
+    get("statistics-issues-empty").hidden = !!issues.length;
+    get("statistics-issues-table").hidden = !issues.length;
+    for (const item of issues) {
+      const { wire, worksheet, review } = item;
+      const details = [];
+      for (const segment of wire.lengths ?? [null]) {
+        const suffix = segment ? "@" + segment.row : "";
+        const mode = review["lengthMode" + suffix];
+        if (!needsAdjustment(mode)) continue;
+        const amount = review["adjustment" + suffix];
+        const original = segment?.cells[worksheet.length] ?? wire.cells[worksheet.length];
+        const adjusted = adjustedLength(designLength(wire, worksheet, original), mode, amount);
+        const label = segment ? `原表第 ${segment.row} 列 ` : "";
+        const delta = amount ? `${number.format(Number(amount))} mm` : "調整量待填";
+        const lengths = adjusted === null ? "" : `（原長 ${original}，調整後 ${number.format(adjusted)} mm）`;
+        details.push(`${label}${lengthModes[mode]} ${delta}${lengths}`);
+      }
+      if (review.content === "wrong") details.push("接線內容有誤");
+      if (review.revise) details.push("其他項目需修改");
+      if (!wire.lengths && review.priorLengthIssue) details.push("舊版實測線長需確認");
+      if (review.note) details.push(review.note);
+      const list = node("ul", "");
+      for (const detail of details) list.append(node("li", detail));
+      addRow(body, [sourceLabel(item), list]);
+    }
+  }
+
+  function drawHistory() {
+    const body = get("statistics-history");
+    body.replaceChildren();
+    get("statistics-history-empty").hidden = !!history.length;
+    get("statistics-history-table").hidden = !history.length;
+    more.hidden = history.length <= historyLimit;
+    for (const item of history.slice(0, historyLimit)) {
+      const { event, date } = item;
+      const time = node("div", taipeiTime.format(date));
+      time.append(node("span", `工號 ${event.employeeId || "—"}`, "muted"));
+      const list = node("ul", "");
+      for (const { field, before, after } of event.changes) {
+        const value = (input) => input == null || input === "" ? "—" : String(reportValue(field, input));
+        list.append(node("li", `${auditLabel(field) || field}　${value(before)} → ${value(after)}`));
+      }
+      addRow(body, [time, sourceLabel(item), list]);
+    }
+  }
+
+  function drawTrend() {
+    const today = Date.parse(dayFormat.format(new Date()) + "T00:00:00Z");
+    const days = new Map();
+    for (let offset = 13; offset >= 0; offset--) {
+      days.set(new Date(today - offset * 86400000).toISOString().slice(0, 10), 0);
+    }
+    for (const { date } of history) {
+      const day = dayFormat.format(date);
+      if (days.has(day)) days.set(day, days.get(day) + 1);
+    }
+    trend = [...days];
+    const body = get("statistics-days");
+    body.replaceChildren();
+    for (const [date, count] of trend) addRow(body, [date, number.format(count)]);
+    const total = trend.reduce((sum, [, count]) => sum + count, 0);
+    get("statistics-trend-summary").textContent = `近 14 天共 ${number.format(total)} 筆已儲存核對異動（台灣時間）`;
+    paintTrend();
+  }
+
+  function paintTrend() {
+    const { clientWidth: width, clientHeight: height } = canvas;
+    if (!width || !height || !trend.length) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.scale(ratio, ratio);
+    context.font = "12px system-ui";
+    const peak = Math.max(...trend.map(([, count]) => count));
+    const step = Math.max(1, Math.ceil(peak / 3));
+    const left = Math.max(30, context.measureText(number.format(step * 3)).width + 9);
+    const bottom = height - 27;
+    const x = (index) => left + index * (width - left - 23) / (trend.length - 1);
+    const y = (count) => bottom - count * (bottom - 14) / (step * 3);
+    context.fillStyle = "#52647a";
+    context.strokeStyle = "#dce5ee";
+    context.textAlign = "right";
+    for (let tick = 0; tick <= 3; tick++) {
+      const heightAt = y(tick * step);
+      context.beginPath();
+      context.moveTo(left, heightAt);
+      context.lineTo(width - 20, heightAt);
+      context.stroke();
+      context.fillText(number.format(tick * step), left - 5, heightAt + 4);
+    }
+    context.textAlign = "center";
+    for (const index of [0, 4, 8, 13]) context.fillText(trend[index][0].slice(5), x(index), height - 8);
+    context.strokeStyle = palette.complete;
+    context.fillStyle = palette.complete;
+    context.lineWidth = 2.5;
+    context.beginPath();
+    context.moveTo(x(0), y(trend[0][1]));
+    for (let index = 1; index < trend.length; index++) context.lineTo(x(index), y(trend[index][1]));
+    context.stroke();
+    for (const [index, [, count]] of trend.entries()) {
+      context.beginPath();
+      context.arc(x(index), y(count), 3, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  tabs.forEach((tab, index) => tab.addEventListener("click", () => {
+    if (tabList.hidden || tab.getAttribute("aria-selected") === "true") return;
+    setView(index);
+    if (index === 1) refresh();
+  }));
+  if (!nativeFocus) {
+    tabList.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : 1 - tabs.indexOf(event.target);
+      tabs[index].focus();
+    });
+  }
+  refreshButton.addEventListener("click", refresh);
+  allButton.addEventListener("click", () => selectScope(null));
+  more.addEventListener("click", () => { historyLimit += historyPageSize; drawHistory(); });
+  new ResizeObserver(paintTrend).observe(canvas);
+  return { setEnabled };
+})();

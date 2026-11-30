@@ -9,6 +9,7 @@
   <script defer src="vendor/xlsx.full.min.js"></script>
   <script defer src="original-workbook.js"></script>
   <script defer src="demo-data.js"></script>
+  <script defer src="admin-statistics.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -60,6 +61,11 @@
     </div>
   </header>
   <main class="shell" id="dashboard" hidden>
+    <div class="view-tabs" id="admin-views" role="tablist" focusgroup="tablist nomemory" aria-label="管理者工作區" hidden>
+      <button id="review-tab" type="button" role="tab" aria-selected="true" focusgroupstart>線表核對</button>
+      <button id="statistics-tab" type="button" role="tab" aria-selected="false">線表統計</button>
+    </div>
+    <div id="review-view">
     <p id="dashboard-empty" class="panel empty" hidden>目前沒有線表。請開啟「線表檔案」並匯入 Excel。</p>
     <section id="overview" class="overview" aria-label="核對進度">
       <div class="metric progress-metric">
@@ -175,8 +181,57 @@
         </form>
       </section>
     </div>
+    </div>
+    <section id="statistics-view" role="tabpanel" aria-labelledby="statistics-tab" hidden>
+      <div class="statistics-layout">
+        <section class="panel" aria-labelledby="statistics-books-title">
+          <div class="panel-head statistics-head">
+            <div><h2 id="statistics-books-title">共用線表狀態</h2><p class="muted" id="statistics-status" role="status"></p></div>
+            <button id="statistics-refresh" class="drawer-close" type="button">重新整理統計</button>
+          </div>
+          <div id="statistics-data" hidden>
+            <div class="statistics-control"><button id="statistics-all" class="drawer-close" type="button" aria-pressed="true">顯示全部線表</button></div>
+            <div class="statistics-table" tabindex="0" role="region" aria-label="各線表核對狀態">
+              <table><thead><tr><th scope="col">線表</th><th scope="col">需修改</th><th scope="col">待核對</th><th scope="col">已確認</th></tr></thead><tbody id="statistics-books"></tbody></table>
+            </div>
+          </div>
+        </section>
+        <div id="statistics-detail" hidden>
+          <div class="statistics-scope"><h2 id="statistics-scope-title"></h2></div>
+          <div class="statistics-charts">
+            <section class="panel statistics-card" aria-labelledby="statistics-pie-title">
+              <h3 id="statistics-pie-title">核對狀態分布</h3>
+              <div class="statistics-pie-layout"><div id="statistics-pie" class="statistics-pie" aria-hidden="true"></div><dl id="statistics-legend" class="statistics-legend"></dl></div>
+            </section>
+            <section class="panel statistics-card" aria-labelledby="statistics-trend-title">
+              <h3 id="statistics-trend-title">近 14 天異動趨勢</h3>
+              <p class="muted" id="statistics-trend-summary"></p>
+              <canvas id="statistics-line" class="statistics-line" aria-hidden="true"></canvas>
+              <details class="statistics-dates"><summary>查看每日筆數</summary>
+                <table><thead><tr><th scope="col">日期（台灣）</th><th scope="col">核對異動</th></tr></thead><tbody id="statistics-days"></tbody></table>
+              </details>
+            </section>
+          </div>
+          <section class="panel statistics-section" aria-labelledby="statistics-issues-title">
+            <div class="panel-head"><h3 id="statistics-issues-title">目前需修改的線材</h3></div>
+            <p id="statistics-issues-empty" class="empty" hidden>目前沒有標記需修改的線材。</p>
+            <div id="statistics-issues-table" class="statistics-table" tabindex="0" role="region" aria-label="需修改線材清單">
+              <table><thead><tr><th scope="col">線表與線號</th><th scope="col">需修改事項</th></tr></thead><tbody id="statistics-issues"></tbody></table>
+            </div>
+          </section>
+          <section class="panel statistics-section" aria-labelledby="statistics-history-title">
+            <div class="panel-head"><h3 id="statistics-history-title">修改紀錄</h3></div>
+            <p id="statistics-history-empty" class="empty" hidden>這個範圍目前沒有修改紀錄。</p>
+            <div id="statistics-history-table" class="statistics-table" tabindex="0" role="region" aria-label="核對修改紀錄">
+              <table><thead><tr><th scope="col">時間（台灣）與工號</th><th scope="col">線表與線號</th><th scope="col">修改前後</th></tr></thead><tbody id="statistics-history"></tbody></table>
+            </div>
+            <div class="statistics-control"><button type="button" id="statistics-more" class="drawer-close" hidden>顯示更多修改紀錄</button></div>
+          </section>
+        </div>
+      </div>
+    </section>
   </main>
-  <dialog class="workbook-drawer" id="workbook-drawer" aria-labelledby="workbook-title">
+  <dialog class="workbook-drawer" id="workbook-drawer" aria-labelledby="workbook-title" closedby="any">
     <nav class="workbook-nav" aria-labelledby="workbook-title">
       <div class="panel-head">
         <div><h2 id="workbook-title">線表檔案</h2><p id="workbook-count" class="muted"></p></div>

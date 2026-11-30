@@ -26,7 +26,9 @@ async function handle(request, operation, { administrator = false } = {}) {
 }
 
 export function GET(request) {
+  const statistic = new URL(request.url).searchParams.get("view") === "statistics";
   return handle(request, async (db, params) => {
+    if (statistic) return reply(200, await db.listStatisticsReviews());
     const view = params.get("view");
     if (view === "workbooks") return reply(200, await db.listSharedWorkbooks());
     const id = params.get("id");
@@ -42,7 +44,7 @@ export function GET(request) {
         : reply(404, { error: "not_found" });
     }
     return reply(400, { error: "view" });
-  });
+  }, { administrator: statistic });
 }
 
 function validChanges(changes) {

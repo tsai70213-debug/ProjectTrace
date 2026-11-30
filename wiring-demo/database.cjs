@@ -151,6 +151,13 @@ function createDatabase(connectionString) {
       [id], queryOptions());
       return book?.reviews ?? null;
     },
+    async listStatisticsReviews() {
+      await prepareShared();
+      return sql.query(`SELECT review.workbook_id, review.worksheet, review.row_number, review.review_data, review.history
+        FROM public.projecttrace_shared_reviews AS review
+        JOIN public.projecttrace_shared_workbooks AS workbook ON workbook.id = review.workbook_id
+        WHERE workbook.withdrawn_at IS NULL`, [], queryOptions());
+    },
     async patchSharedReview({ id, worksheet, row, changes, employeeId }) {
       await Promise.all([prepareShared(), prepareTracking()]);
       const [saved] = await sql.query(`WITH active AS (
