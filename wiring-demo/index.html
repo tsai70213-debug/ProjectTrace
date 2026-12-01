@@ -44,7 +44,7 @@
           <button class="workbook-toggle" id="workbook-toggle" type="button" aria-controls="workbook-drawer" aria-expanded="false">
             <span class="menu-icon" aria-hidden="true"></span>線表檔案
           </button>
-          <button class="workbook-toggle" id="switch-operator" type="button">切換工號</button>
+          <button class="workbook-toggle" id="switch-operator" type="button" aria-haspopup="dialog">切換工號</button>
         </div>
       </div>
       <div class="hero">
@@ -113,7 +113,10 @@
           <div><h2 id="detail-title">現場核對</h2><p id="detail-name" class="muted"></p></div>
           <span id="detail-status"></span>
         </div>
-        <p id="empty-detail" class="empty" hidden>從備線清單選擇要核對的項目。</p>
+        <div id="empty-detail" class="empty" hidden>
+          <p id="empty-detail-message" role="status"></p>
+          <button id="clear-review-filter" class="drawer-close" type="button">清除搜尋與篩選</button>
+        </div>
         <form id="review" novalidate hidden>
           <figure class="wire-diagram" id="source-main">
             <figcaption>線材示意圖</figcaption>
@@ -173,12 +176,12 @@
             <label class="manual"><input type="checkbox" name="revise">有其他項目需要修改</label>
             <label class="field note-field">修改事項／現場備註<textarea name="note" rows="2" maxlength="4000" placeholder="記錄差異、修改做法或待確認事項"></textarea></label>
           </div>
-          <div class="inspector-foot">
-            <button class="button primary" id="save-reviews" type="button" hidden disabled>儲存核對結果</button>
-            <span id="save-status" aria-live="polite"></span>
-            <span id="review-operator"></span>
-          </div>
         </form>
+        <div class="inspector-foot" id="review-footer">
+          <button class="button primary" id="save-reviews" type="button" hidden disabled>儲存核對結果</button>
+          <span id="save-status" aria-live="polite"></span>
+          <span id="review-operator"></span>
+        </div>
       </section>
     </div>
     </div>
@@ -263,6 +266,19 @@
           <button class="button drawer-close" id="report-cancel" type="button">取消</button>
           <button class="button primary" id="report-download" type="submit" disabled>下載 Excel</button>
           <button class="button drawer-close" id="report-original" type="submit" disabled>依原檔格式匯出</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="report-dialog" id="switch-operator-dialog" aria-labelledby="switch-operator-title" aria-describedby="switch-operator-description">
+    <form id="switch-operator-form" method="dialog" aria-labelledby="switch-operator-title">
+      <div class="panel-head"><h2 id="switch-operator-title">切換工號</h2></div>
+      <div class="report-footer">
+        <p id="switch-operator-description">切換後會回到工號輸入畫面。</p>
+        <p id="switch-operator-status" class="muted" role="status"></p>
+        <div class="report-actions">
+          <button class="button drawer-close" id="switch-operator-cancel" type="submit" value="cancel" autofocus>取消</button>
+          <button class="button primary" id="switch-operator-confirm" type="submit" value="confirm">確認切換</button>
         </div>
       </div>
     </form>

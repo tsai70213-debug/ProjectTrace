@@ -6,6 +6,11 @@ const fields = form.elements;
 const workbookDrawer = $("workbook-drawer");
 const workbookToggle = $("workbook-toggle");
 const workbookList = $("workbook-list");
+const switchOperatorDialog = $("switch-operator-dialog");
+const switchOperatorConfirm = $("switch-operator-confirm");
+const switchOperatorCancel = $("switch-operator-cancel");
+const switchOperatorStatus = $("switch-operator-status");
+let switchWithUnsavedDrafts = false;
 const reportDialog = $("report-dialog");
 const reportOptions = $("report-options");
 const reportWorkbooks = $("report-workbooks");
@@ -40,6 +45,7 @@ const lengthUnits = { mm: 1, 毫米: 1, 公厘: 1, cm: 10, 公分: 10, m: 1000, 
 let project;
 let sheet;
 let selected;
+let editingOutsideFilter;
 let lengthControls = [];
 let reviews = new Map();
 const unsavedReviews = new Map();
@@ -360,7 +366,7 @@ function isSecondaryColumn(column) {
   return column === sheet.front || column === sheet.specification;
 }
 
-function drawTable() {
+function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
   if (!sheet) return;
   const search = normalized($("search").value);
   const filter = $("filter").value;
@@ -368,10 +374,17 @@ function drawTable() {
   const matches = sheet.wires.filter((wire) => {
     return (filter === "all" || statusOf(wire) === filter) && wire.cells.some((cell) => normalized(cell).includes(search));
   });
+  const matchesSelection = matches.includes(selected);
+  if (applyFilter || matchesSelection) editingOutsideFilter = undefined;
+  else if (preserveEditing) editingOutsideFilter = selected;
+  // An edit can change the row's status before its other fields have been entered.
+  const hasPinnedSelection = Boolean(selected && editingOutsideFilter === selected);
+  const visibleRows = hasPinnedSelection ? [...matches, selected] : matches;
   const body = $("table-body");
   body.replaceChildren();
-  for (const wire of matches) {
+  for (const wire of visibleRows) {
     const row = body.insertRow();
+    row.classList.add("wire-row");
     row.classList.toggle("selected", wire === selected);
     for (const column of columns) {
       const cell = row.insertCell();
@@ -380,11 +393,6 @@ function drawTable() {
         const button = node("button", wire.cells[column] || "查看項目", "wire-button");
         button.type = "button";
         button.setAttribute("aria-pressed", String(wire === selected));
-        button.addEventListener("click", () => {
-          drawDetail(wire);
-          drawTable();
-          $("detail-title").focus();
-        });
         cell.append(button);
       } else {
         const value = column === sheet.front ? wire.cells[column].split("\n")[0] : wire.cells[column];
@@ -395,15 +403,37 @@ function drawTable() {
     const results = node("div", "", "row-results");
     const content = contentResults[reviewFor(wire).content];
     results.append(badge(statusOf(wire)), node("span", content.label, "row-content " + content.tone));
+    if (hasPinnedSelection && wire === selected) results.append(node("span", "正在編輯 · 狀態已變更", "muted"));
     row.insertCell().append(results);
+    row.addEventListener("click", (event) => {
+      if (!event.target.closest(".wire-button") && window.getSelection()?.isCollapsed === false) return;
+      drawDetail(wire);
+      drawTable();
+      $("detail-title").focus();
+    });
   }
-  if (!matches.length) {
+  if (!visibleRows.length) {
     const cell = body.insertRow().insertCell();
     cell.colSpan = columns.length + 1;
     cell.className = "empty";
     cell.textContent = "沒有符合條件的備線項目。";
   }
-  $("row-count").textContent = `顯示 ${matches.length} / ${sheet.wires.length} 筆`;
+  $("row-count").textContent = `顯示 ${matches.length} / ${sheet.wires.length} 筆${hasPinnedSelection ? "，另保留編輯中線材" : ""}`;
+  const selectedIsVisible = matchesSelection || hasPinnedSelection;
+  const moveFocus = !selectedIsVisible && form.contains(document.activeElement);
+  form.hidden = !selectedIsVisible;
+  $("detail-name").hidden = !selectedIsVisible;
+  $("detail-status").hidden = !selectedIsVisible;
+  $("review-operator").hidden = !selectedIsVisible;
+  $("review-footer").hidden = !selectedIsVisible && !cloudMode;
+  $("empty-detail").hidden = selectedIsVisible;
+  if (!selectedIsVisible) {
+    $("empty-detail-message").textContent = matches.length
+      ? "原選取的線材不在搜尋或篩選結果中，請從清單重新選取。"
+      : "沒有符合條件的線材，請調整搜尋或篩選。";
+  }
+  if (cloudMode) updateCloudSaveButton();
+  if (moveFocus) $("clear-review-filter").focus();
 }
 
 function updateDetail() {
@@ -484,6 +514,7 @@ function drawWireDiagram(wire) {
 
 function drawDetail(wire) {
   commitReviewLog();
+  if (wire !== selected) editingOutsideFilter = undefined;
   selected = wire;
   ongoingEdit = null;
   $("detail-title").tabIndex = -1;
@@ -567,6 +598,7 @@ function syncValidation({ mode: select, amount: input, amountField, reference })
 }
 
 function openSheet(index) {
+  editingOutsideFilter = undefined;
   sheet = project.sheets[index];
   $("model").textContent = sheet.model || sheet.name;
   $("part").textContent = sheet.part ? "料號 " + sheet.part : "";
@@ -995,6 +1027,7 @@ function auditLabel(name) {
 
 function returnToOperatorGate(errorText = "") {
   adminStatistics.setEnabled(false);
+  if (switchOperatorDialog.open) switchOperatorDialog.close();
   if (reportDialog.open) closeReportDialog();
   if (cloudMode) {
     cloudSession++;
@@ -1350,19 +1383,45 @@ $("operator-form").addEventListener("submit", async (event) => {
   }
 });
 employeeInput.addEventListener("input", () => employeeInput.setCustomValidity(""));
-$("switch-operator").addEventListener("click", async () => {
-  if (cloudMode && cloudPending.size && !saveCloudPending() && !window.confirm("草稿無法保存在瀏覽器。確定要離開？")) return;
+$("switch-operator").addEventListener("click", () => {
+  if (!operator) return;
+  switchWithUnsavedDrafts = false;
+  switchOperatorStatus.textContent = "";
+  switchOperatorDialog.showModal();
+});
+switchOperatorDialog.addEventListener("cancel", (event) => {
+  if (switchOperatorConfirm.disabled) event.preventDefault();
+});
+$("switch-operator-form").addEventListener("submit", async (event) => {
+  if (event.submitter !== switchOperatorConfirm) return;
+  event.preventDefault();
+  if (!operator || switchOperatorConfirm.disabled) return;
+  if (cloudMode && cloudPending.size && !saveCloudPending() && !switchWithUnsavedDrafts) {
+    switchOperatorStatus.textContent = "草稿無法保存在瀏覽器。再次按確認切換將離開目前工作畫面。";
+    switchWithUnsavedDrafts = true;
+    return;
+  }
   commitReviewLog();
   track("operator_switch");
   if (cloudMode) {
+    const generation = cloudSession;
+    switchOperatorStatus.textContent = "正在切換工號…";
+    switchOperatorConfirm.disabled = switchOperatorCancel.disabled = true;
     try {
       await cloudRequest("/_session", { method: "DELETE" });
     } catch (error) {
       if (error.status !== 409) {
-        message("暫時無法登出，請重試。", true);
+        if (generation === cloudSession) {
+          switchOperatorStatus.textContent = "暫時無法登出，請重試或取消。";
+          switchOperatorConfirm.disabled = false;
+          switchOperatorConfirm.focus();
+        }
         return;
       }
+    } finally {
+      switchOperatorConfirm.disabled = switchOperatorCancel.disabled = false;
     }
+    if (generation !== cloudSession) return;
   }
   returnToOperatorGate();
 });
@@ -1446,12 +1505,14 @@ form.addEventListener("focusout", () => {
   commitReviewLog();
   ongoingEdit = null;
   if (cloudMode) setTimeout(() => {
-    if (selected && !form.contains(document.activeElement)) fillReviewFields(reviewFor(selected));
+    if (selected && !switchOperatorDialog.open && !form.contains(document.activeElement) && !invalidLengthInput()) {
+      fillReviewFields(reviewFor(selected));
+    }
   }, 0);
 });
 form.addEventListener("input", (event) => {
   const target = event.target;
-  if (!operator || !target.name) return;
+  if (!operator || form.hidden || !target.name) return;
   if (pendingReviewLog && pendingReviewLog.target !== target) commitReviewLog();
   const previous = reviewFor(selected);
   const review = { ...previous };
@@ -1483,11 +1544,17 @@ form.addEventListener("input", (event) => {
   }
   updateDetail();
   drawSummary();
-  drawTable();
+  drawTable({ preserveEditing: true });
 });
 
-$("search").addEventListener("input", drawTable);
-$("filter").addEventListener("change", drawTable);
+$("search").addEventListener("input", () => drawTable({ applyFilter: true }));
+$("filter").addEventListener("change", () => drawTable({ applyFilter: true }));
+$("clear-review-filter").addEventListener("click", () => {
+  $("search").value = "";
+  $("filter").value = "all";
+  drawTable({ applyFilter: true });
+  $("search").focus();
+});
 workbookToggle.addEventListener("click", () => {
   workbookDrawer.showModal();
   workbookToggle.setAttribute("aria-expanded", "true");

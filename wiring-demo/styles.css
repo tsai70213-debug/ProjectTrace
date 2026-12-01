@@ -228,6 +228,10 @@ th:first-child, td:first-child { padding-left: 20px; }
 th:last-child, td:last-child { padding-right: 20px; }
 .selected td { background: #eef9f7; }
 .selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.wire-row { cursor: pointer; }
+@media (hover: hover) {
+  .wire-row:not(.selected):hover td { background: #f0f6fa; }
+}
 .wire-button { text-align: left; min-height: 44px; padding: 0; color: #075c60; background: transparent; border: 0; font-weight: 750; }
 .wire-button:hover { text-decoration: underline; }
 .code { font-family: Consolas, "Microsoft JhengHei", monospace; font-variant-numeric: tabular-nums; }
@@ -313,6 +317,7 @@ input[type="radio"], input[type="checkbox"] { margin: 0; width: 16px; height: 16
 .inspector-foot .primary:focus-visible { outline-color: var(--accent); }
 .inspector-foot .primary:disabled { opacity: .55; cursor: default; }
 .empty { padding: 20px; color: var(--muted); }
+#empty-detail button { margin-top: 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 920px) {
   .shell { width: calc(100% - 40px); }
@@ -320,7 +325,7 @@ input[type="radio"], input[type="checkbox"] { margin: 0; width: 16px; height: 16
 }
 @media (max-width: 430px) {
   .topbar { flex-wrap: wrap; padding-block: 8px; gap: 8px; }
-  .topbar-actions { gap: 6px; }
+  .topbar-actions { gap: 10px; }
   .topbar-actions button { padding-inline: 7px; font-size: .875rem; }
 }
 @media (max-width: 570px) {
@@ -332,6 +337,7 @@ input[type="radio"], input[type="checkbox"] { margin: 0; width: 16px; height: 16
   .metric > strong { font-size: 1.55rem; }
   .progress-metric { grid-column: 1 / -1; }
   .panel-head, .review-fields, .notes { padding-inline: 13px; }
+  .review-fields :is(select, input[type="number"], textarea) { font-size: max(1rem, 16px); }
   .toolbar { padding-inline: 13px; }
   .wire-diagram, .source-details { margin-inline: 12px; }
   .secondary-column { display: none; }
