@@ -82,11 +82,16 @@ export function PATCH(request) {
     } catch {
       return reply(400, { error: "body" });
     }
-    const { id, worksheet, row, changes } = patch ?? {};
+    const { id, worksheet, row, changes, onlyWhenPending = [] } = patch ?? {};
     if (typeof id !== "string" || !validId.test(id) || typeof worksheet !== "string"
       || !worksheet || worksheet.length > 31 || !Number.isInteger(row) || row < 1 || row > 1048576
       || !validChanges(changes)) return reply(400, { error: "review" });
-    const saved = await db.patchSharedReview({ id, worksheet, row, changes, employeeId });
+    if (!Array.isArray(onlyWhenPending) || onlyWhenPending.some((field) =>
+      typeof field !== "string" || !Object.hasOwn(changes, field) ||
+      (field === "content" ? changes.content !== "correct" : !field.startsWith("lengthMode") || changes[field] !== "same"))) {
+      return reply(400, { error: "review" });
+    }
+    const saved = await db.patchSharedReview({ id, worksheet, row, changes, employeeId, onlyWhenPending });
     return saved ? reply(200, saved) : reply(404, { error: "not_found" });
   });
 }

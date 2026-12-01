@@ -310,8 +310,16 @@ function loadReview(wire, worksheet = sheet, includeDraft = true, workbook = wor
   if (cloudMode) {
     const key = cloudReviewKey(workbook.id, worksheet.name, wire.row);
     const remote = cloudReviews.get(key);
-    const draft = includeDraft ? cloudPending.get(key)?.changes : undefined;
-    return { ...blankReview, ...remote?.review_data, ...draft, history: remote?.history };
+    const saved = { ...blankReview, ...remote?.review_data, history: remote?.history };
+    const pending = includeDraft ? cloudPending.get(key) : undefined;
+    if (!pending) return saved;
+    const draft = { ...pending.changes };
+    for (const field of pending.onlyWhenPending ?? []) {
+      const group = reviewFieldGroup(field);
+      const eligible = field === "content" ? saved.content === "pending" : group.every((name) => !saved[name]);
+      if (!eligible) for (const name of group) delete draft[name];
+    }
+    return { ...saved, ...draft };
   }
   const key = reviewKey(wire, worksheet, workbook);
   const stored = unsavedReviews.get(key) ?? readStorage(key);
@@ -625,6 +633,7 @@ function openSheet(index) {
 
 function openProject(data, index = 0) {
   project = data;
+  $("complete-review-status").textContent = "";
   $("file-name").textContent = data.name;
   $("sheet").replaceChildren(...data.sheets.map((item, i) => {
     const option = node("option", item.name);
@@ -666,6 +675,7 @@ function saveWorkbooks(list = workbooks, index = activeWorkbook) {
 function selectWorkbook(index) {
   activeWorkbook = index;
   const workbook = workbooks[index];
+  $("complete-review").disabled = !workbook || (cloudMode && (!workbook.reviewsReady || cloudWriteRunning));
   $("overview").hidden = !workbook;
   $("workspace").hidden = !workbook;
   $("dashboard-empty").hidden = Boolean(workbook);
@@ -892,16 +902,26 @@ function reviewFieldGroup(name) {
   return ["lengthMode" + suffix, "adjustment" + suffix];
 }
 
-function queueCloudReview(review, previous, target) {
-  const names = reviewFieldGroup(target.name);
-  if (!names.some((name) => review[name] !== (previous[name] ?? ""))) return;
+function queueCloudReview(wire, worksheet, review, previous, names, conditionalFields = []) {
+  if (!names.some((name) => review[name] !== (previous[name] ?? ""))) return false;
   const id = workbooks[activeWorkbook].id;
-  const key = cloudReviewKey(id, sheet.name, selected.row);
-  const changes = { ...cloudPending.get(key)?.changes };
+  const key = cloudReviewKey(id, worksheet.name, wire.row);
+  const existing = cloudPending.get(key);
+  const changes = { ...existing?.changes };
   for (const name of names) changes[name] = review[name];
-  cloudPending.set(key, { id, worksheet: sheet.name, row: selected.row, changes });
+  const onlyWhenPending = new Set(existing?.onlyWhenPending);
+  for (const field of names) onlyWhenPending.delete(reviewFieldGroup(field)[0]);
+  for (const field of conditionalFields) onlyWhenPending.add(field);
+  const draft = { id, worksheet: worksheet.name, row: wire.row, changes };
+  if (onlyWhenPending.size) draft.onlyWhenPending = [...onlyWhenPending];
+  cloudPending.set(key, draft);
+  return true;
+}
+
+function persistCloudDrafts() {
   const savedLocally = saveCloudPending();
   drawCloudDraftStatus(savedLocally ? "" : "草稿無法儲存在瀏覽器，請先保留此頁。");
+  return savedLocally;
 }
 
 function currentCloudDrafts() {
@@ -917,6 +937,7 @@ function drawCloudDraftStatus(messageText = "") {
 }
 
 function updateCloudSaveButton(count = currentCloudDrafts().length) {
+  $("complete-review").disabled = cloudWriteRunning || !workbooks[activeWorkbook]?.reviewsReady;
   $("save-reviews").disabled = cloudWriteRunning || form.inert || !count
     || invalidLengthInput();
 }
@@ -930,10 +951,20 @@ function clearSavedDraft(key, saved) {
   if (!latest) return;
   const remaining = { ...latest.changes };
   for (const field of Object.keys(saved.changes)) {
-    if (reviewFieldGroup(field).every((name) => latest.changes[name] === saved.changes[name])) delete remaining[field];
+    const group = reviewFieldGroup(field);
+    const hadGuard = saved.onlyWhenPending?.includes(group[0]) ?? false;
+    const hasGuard = latest.onlyWhenPending?.includes(group[0]) ?? false;
+    if (hadGuard === hasGuard && group.every((name) => latest.changes[name] === saved.changes[name])) delete remaining[field];
   }
-  if (Object.keys(remaining).length) cloudPending.set(key, { ...latest, changes: remaining });
-  else cloudPending.delete(key);
+  if (Object.keys(remaining).length) {
+    const next = { ...latest, changes: remaining };
+    const guards = latest.onlyWhenPending?.filter((field) => Object.hasOwn(remaining, field));
+    if (guards?.length) next.onlyWhenPending = guards;
+    else delete next.onlyWhenPending;
+    cloudPending.set(key, next);
+  } else {
+    cloudPending.delete(key);
+  }
 }
 
 async function saveCloudReviews() {
@@ -943,6 +974,7 @@ async function saveCloudReviews() {
   const workbookId = edits[0][1].id;
   const generation = cloudSession;
   let result = "";
+  let keptSharedReview = false;
   cloudWriteRunning = true;
   drawCloudDraftStatus();
   try {
@@ -955,10 +987,10 @@ async function saveCloudReviews() {
         });
         const record = await response.json();
         if (generation !== cloudSession) break;
+        keptSharedReview ||= edit.onlyWhenPending?.some((field) => record.review_data[field] !== edit.changes[field]) ?? false;
         clearSavedDraft(key, edit);
         acceptCloudReview(edit.id, record);
         saveCloudPending();
-        renderCloudReviews(edit.id);
       } catch (error) {
         if (generation !== cloudSession) break;
         if (cloudSignInRequired(error)) break;
@@ -971,8 +1003,10 @@ async function saveCloudReviews() {
   } finally {
     cloudWriteRunning = false;
     if (generation === cloudSession) {
+      renderCloudReviews(workbookId);
       const feedback = workbooks[activeWorkbook]?.id === workbookId
-        ? result || (!currentCloudDrafts().length ? "已儲存至共用線表" : "") : "";
+        ? result || (keptSharedReview ? "已處理儲存，保留先前已儲存的核對選項。"
+          : !currentCloudDrafts().length ? "已儲存至共用線表" : "") : "";
       drawCloudDraftStatus(feedback);
     }
   }
@@ -984,9 +1018,9 @@ function cloudSignInRequired(error) {
   return true;
 }
 
-function recordReview(previous, next, target) {
+function recordReview(previous, next, target, names) {
   let history = previous.history ?? [];
-  const changes = reviewFieldGroup(target.name)
+  const changes = names
     .filter((field) => (previous[field] ?? "") !== next[field])
     .map((field) => ({ field, before: previous[field] ?? "", after: next[field] }));
   if (!changes.length) return;
@@ -1053,7 +1087,7 @@ function returnToOperatorGate(errorText = "") {
   employeeInput.focus();
 }
 
-function trackReviewEdit(entry, previous, review, target) {
+function trackReviewEdit(entry, previous, review, target, wire = selected, worksheet = sheet) {
   if (!trackingEnabled || entry === undefined) return;
   const isDraft = /^(note|adjustment)(@\d+)?$/.test(target.name);
   if (!entry) {
@@ -1066,11 +1100,11 @@ function trackReviewEdit(entry, previous, review, target) {
       ? displayValue.slice(0, 1000) + "…" : displayValue;
   };
   const details = {
-    workbook: project.name, version: workbooks[activeWorkbook].version, worksheet: sheet.name,
-    row: selected.row, wire: selected.cells[sheet.serial]?.slice(0, 250),
-    wireName: selected.cells[sheet.wireName]?.slice(0, 250),
-    statusBefore: pendingReviewLog?.details.statusBefore ?? statuses[statusOf(selected, previous)],
-    statusAfter: statuses[statusOf(selected, review)],
+    workbook: project.name, version: workbooks[activeWorkbook].version, worksheet: worksheet.name,
+    row: wire.row, wire: wire.cells[worksheet.serial]?.slice(0, 250),
+    wireName: wire.cells[worksheet.wireName]?.slice(0, 250),
+    statusBefore: pendingReviewLog?.details.statusBefore ?? statuses[statusOf(wire, previous)],
+    statusAfter: statuses[statusOf(wire, review)],
     changes: entry.changes.map(({ field, before, after }) => ({
       field: auditLabel(field), before: valueForLog(field, before), after: valueForLog(field, after),
     })),
@@ -1529,22 +1563,110 @@ form.addEventListener("input", (event) => {
   } else {
     review[target.name] = target.value;
   }
+  applyReviewEdit(previous, review, target, reviewFieldGroup(target.name));
+});
+
+function saveLocalReview(wire, worksheet, previous, review, target, names) {
+  const entry = recordReview(previous, review, target, names);
+  const key = reviewKey(wire, worksheet);
+  const saved = writeStorage(key, review);
+  if (saved) unsavedReviews.delete(key);
+  else unsavedReviews.set(key, review);
+  trackReviewEdit(entry, previous, review, target, wire, worksheet);
+  return saved;
+}
+
+function applyReviewEdit(previous, review, target, names) {
   reviews.set(selected.row, review);
   if (cloudMode) {
-    queueCloudReview(review, previous, event.target);
-    updateCloudSaveButton();
+    if (queueCloudReview(selected, sheet, review, previous, names)) persistCloudDrafts();
+    else updateCloudSaveButton();
   } else {
-    const entry = recordReview(previous, review, event.target);
-    const key = reviewKey(selected);
-    const saved = writeStorage(key, review);
-    if (saved) unsavedReviews.delete(key);
-    else unsavedReviews.set(key, review);
+    const saved = saveLocalReview(selected, sheet, previous, review, target, names);
     $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
-    trackReviewEdit(entry, previous, review, event.target);
   }
   updateDetail();
   drawSummary();
   drawTable({ preserveEditing: true });
+}
+
+function completePendingFields(wire, previous) {
+  const review = { ...previous };
+  const names = [];
+  const onlyWhenPending = [];
+  // Older grouped reviews may record an adjustment without identifying the affected segment.
+  const hasLegacyLengthIssue = previous.priorLengthIssue || (wire.lengths && needsAdjustment(previous.lengthMode));
+  if (!hasLegacyLengthIssue) {
+    for (const segment of wire.lengths ?? [null]) {
+      const suffix = segment ? "@" + segment.row : "";
+      const mode = "lengthMode" + suffix;
+      const amount = "adjustment" + suffix;
+      if (previous[mode] || previous[amount]) continue;
+      review[mode] = "same";
+      review[amount] = "";
+      names.push(mode, amount);
+      onlyWhenPending.push(mode);
+    }
+  }
+  if (previous.content === "pending") {
+    review.content = "correct";
+    names.push("content");
+    onlyWhenPending.push("content");
+  }
+  return { review, names, onlyWhenPending };
+}
+
+$("complete-review").addEventListener("click", (event) => {
+  const workbook = workbooks[activeWorkbook];
+  if (!operator || !workbook || (cloudMode && (!workbook.reviewsReady || cloudWriteRunning))) return;
+  commitReviewLog();
+  const target = event.currentTarget;
+  let updated = 0;
+  let worksheets = 0;
+  let needsRevision = 0;
+  let saved = true;
+  for (const worksheet of workbook.data.sheets) {
+    let updatedSheet = false;
+    for (const wire of worksheet.wires) {
+      const previous = worksheet === sheet ? reviewFor(wire) : loadReview(wire, worksheet, true, workbook);
+      const { review, names, onlyWhenPending } = completePendingFields(wire, previous);
+      if (statusOf(wire, review) === "revise") needsRevision++;
+      if (!names.length) continue;
+      updated++;
+      updatedSheet = true;
+      if (cloudMode) queueCloudReview(wire, worksheet, review, previous, names, onlyWhenPending);
+      else if (!saveLocalReview(wire, worksheet, previous, review, target, names)) saved = false;
+      if (worksheet !== sheet) continue;
+      reviews.set(wire.row, review);
+      if (wire === selected) {
+        for (const control of lengthControls) {
+          const { mode, amount } = control;
+          if (!onlyWhenPending.includes(mode.name)) continue;
+          mode.value = review[mode.name];
+          amount.value = "";
+          syncValidation(control);
+        }
+        if (onlyWhenPending.includes("content")) fields.content.value = review.content;
+      }
+    }
+    if (updatedSheet) worksheets++;
+  }
+  const status = $("complete-review-status");
+  if (!updated) {
+    status.textContent = "整份線表沒有可一鍵確認的欄位。";
+    return;
+  }
+  if (cloudMode) saved = persistCloudDrafts();
+  else $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
+  updateDetail();
+  drawSummary();
+  drawTable({ applyFilter: true });
+  const result = `已補齊 ${number.format(updated)} 筆線材（${number.format(worksheets)} 個工作表）。`;
+  const reminder = needsRevision ? ` ${number.format(needsRevision)} 筆仍需修改。` : "";
+  const saveHint = !saved
+    ? cloudMode ? " 草稿未能保存在瀏覽器，請保留此頁並儲存核對結果。" : " 部分紀錄未能儲存，請保留此頁。"
+    : cloudMode ? " 共用線表須按「儲存核對結果」同步。" : "";
+  status.textContent = result + reminder + saveHint;
 });
 
 $("search").addEventListener("input", () => drawTable({ applyFilter: true }));

@@ -158,8 +158,16 @@ function createDatabase(connectionString) {
         JOIN public.projecttrace_shared_workbooks AS workbook ON workbook.id = review.workbook_id
         WHERE workbook.withdrawn_at IS NULL`, [], queryOptions());
     },
-    async patchSharedReview({ id, worksheet, row, changes, employeeId }) {
+    async patchSharedReview({ id, worksheet, row, changes, employeeId, onlyWhenPending = [] }) {
       await Promise.all([prepareShared(), prepareTracking()]);
+      // Check guarded fields against the row locked by ON CONFLICT.
+      const canApply = `value IS DISTINCT FROM existing.review_data->key AND CASE
+        WHEN key = 'content' AND $7::jsonb ? key
+          THEN coalesce(existing.review_data->>key, 'pending') = 'pending'
+        WHEN $7::jsonb ? replace(key, 'adjustment', 'lengthMode')
+          THEN coalesce(existing.review_data->>replace(key, 'adjustment', 'lengthMode'), '') = ''
+           AND coalesce(existing.review_data->>replace(key, 'lengthMode', 'adjustment'), '') = ''
+        ELSE true END`;
       const [saved] = await sql.query(`WITH active AS (
           SELECT id, filename, sha256 FROM public.projecttrace_shared_workbooks
           WHERE id=$1 AND withdrawn_at IS NULL FOR SHARE
@@ -172,14 +180,14 @@ function createDatabase(connectionString) {
              FROM jsonb_each($4::jsonb) WHERE value IS DISTINCT FROM $6::jsonb->key)
           )) FROM active WHERE true
           ON CONFLICT (workbook_id, worksheet, row_number) DO UPDATE
-          SET review_data=existing.review_data || $4::jsonb, employee_id=EXCLUDED.employee_id,
-              updated_at=now(), revision=existing.revision+1,
-              history=existing.history || jsonb_build_array(jsonb_build_object(
+          SET (review_data, employee_id, updated_at, revision, history) = (
+            SELECT existing.review_data || jsonb_object_agg(key, value), EXCLUDED.employee_id, now(),
+              existing.revision + 1, existing.history || jsonb_build_array(jsonb_build_object(
                 'employeeId', $5::text, 'at', now(), 'changes',
-                (SELECT jsonb_agg(jsonb_build_object('field', key, 'before', existing.review_data->key, 'after', value))
-                 FROM jsonb_each($4::jsonb) WHERE value IS DISTINCT FROM existing.review_data->key)
-              ))
-          WHERE existing.review_data IS DISTINCT FROM (existing.review_data || $4::jsonb)
+                jsonb_agg(jsonb_build_object('field', key, 'before', existing.review_data->key, 'after', value))
+              )) FROM jsonb_each($4::jsonb) WHERE ${canApply}
+          )
+          WHERE EXISTS (SELECT 1 FROM jsonb_each($4::jsonb) WHERE ${canApply})
           RETURNING worksheet, row_number, review_data, history, employee_id, updated_at, revision
         ), tracked AS (
           INSERT INTO public.projecttrace_tracking_events (id, occurred_at, action, employee_id, details)
@@ -190,7 +198,8 @@ function createDatabase(connectionString) {
           WHERE jsonb_array_length(stored.history -> -1 -> 'changes') > 0
         ) SELECT * FROM stored`,
       [id, worksheet, row, JSON.stringify(changes), employeeId,
-        JSON.stringify({ lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" })], queryOptions());
+        JSON.stringify({ lengthMode: "", adjustment: "", content: "pending", revise: false, note: "" }),
+        JSON.stringify(onlyWhenPending)], queryOptions());
       if (saved) return saved;
       const [unchanged] = await sql.query(`SELECT review.worksheet, review.row_number, review.review_data,
         review.history, review.employee_id, review.updated_at, review.revision

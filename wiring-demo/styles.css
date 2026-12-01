@@ -294,6 +294,9 @@ th:last-child, td:last-child { padding-right: 20px; }
 dt { color: var(--muted); }
 dd { margin: 0; white-space: pre-line; }
 .review-fields { border-top: 1px solid var(--border); padding: 14px 19px 0; }
+.quick-review { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 0 20px 12px; }
+.quick-review button:disabled { opacity: .55; cursor: default; }
+.quick-review .muted { margin: 0; }
 .measure-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 7px 0 10px; }
 .measure-summary strong { display: block; font-size: 1.18rem; overflow-wrap: anywhere; }
 .segment-list { display: grid; gap: 9px; margin: 8px 0 12px; }
@@ -338,7 +341,7 @@ input[type="radio"], input[type="checkbox"] { margin: 0; width: 16px; height: 16
   .progress-metric { grid-column: 1 / -1; }
   .panel-head, .review-fields, .notes { padding-inline: 13px; }
   .review-fields :is(select, input[type="number"], textarea) { font-size: max(1rem, 16px); }
-  .toolbar { padding-inline: 13px; }
+  .toolbar, .quick-review { padding-inline: 13px; }
   .wire-diagram, .source-details { margin-inline: 12px; }
   .secondary-column { display: none; }
 }
