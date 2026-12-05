@@ -2,7 +2,8 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="備線核對台，依線表核對接線內容與線長，記錄現場修改事項並匯出核對報告。">
   <title>備線核對台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
@@ -20,7 +21,7 @@
       <p id="operator-hint">工號會記入核對紀錄與匯出的報告。</p>
       <form id="operator-form">
         <label class="field" for="employee-id">工號</label>
-        <input id="employee-id" name="employeeId" type="text" maxlength="40" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="operator-hint" autofocus>
+        <input id="employee-id" name="employeeId" type="text" maxlength="40" required autocomplete="username" enterkeyhint="go" autocapitalize="off" spellcheck="false" aria-describedby="operator-hint" autofocus>
         <label class="field" id="access-code-field" hidden>通行碼
           <input id="access-code" name="accessCode" type="password" autocomplete="current-password" maxlength="128">
         </label>
@@ -49,7 +50,6 @@
       </div>
       <div class="hero">
         <div>
-          <p class="eyebrow">備線作業</p>
           <h1 id="model">現場接線核對</h1>
           <p class="project-meta"><span id="part"></span><span id="revision"></span><span id="current-operator"></span></p>
         </div>
@@ -62,8 +62,8 @@
   </header>
   <main class="shell" id="dashboard" hidden>
     <div class="view-tabs" id="admin-views" role="tablist" focusgroup="tablist nomemory" aria-label="管理者工作區" hidden>
-      <button id="review-tab" type="button" role="tab" aria-selected="true" focusgroupstart>線表核對</button>
-      <button id="statistics-tab" type="button" role="tab" aria-selected="false">線表統計</button>
+      <button id="review-tab" aria-controls="review-view" type="button" role="tab" aria-selected="true" focusgroupstart>線表核對</button>
+      <button id="statistics-tab" aria-controls="statistics-view" type="button" role="tab" aria-selected="false">線表統計</button>
     </div>
     <div id="review-view">
     <p id="dashboard-empty" class="panel empty" hidden>目前沒有線表。請開啟「線表檔案」並匯入 Excel。</p>
@@ -74,21 +74,19 @@
         <progress id="progress" value="0" max="1" aria-label="已確認進度"></progress>
         <small id="progress-label"></small>
       </div>
-      <div class="metric"><span class="metric-label"><i class="dot pending"></i>待核對</span><strong id="count-pending">0</strong></div>
-      <div class="metric"><span class="metric-label"><i class="dot complete"></i>已確認</span><strong id="count-complete">0</strong></div>
-      <div class="metric"><span class="metric-label"><i class="dot revise"></i>需修改</span><strong id="count-revise">0</strong></div>
+      <div class="metric"><span class="metric-label">待核對</span><strong id="count-pending">0</strong></div>
+      <div class="metric"><span class="metric-label">已確認</span><strong id="count-complete">0</strong></div>
+      <div class="metric"><span class="metric-label">需修改</span><strong id="count-revise">0</strong></div>
     </section>
     <div class="workspace" id="workspace">
       <div class="left-column">
         <section class="panel list-panel" aria-labelledby="list-title">
           <div class="panel-head">
-            <div><h2 id="list-title">備線清單</h2><p id="sheet-name" class="muted"></p></div>
+            <div><h2 id="list-title" tabindex="-1">備線清單</h2><p id="sheet-name" class="muted"></p></div>
             <label id="sheet-control" class="field" hidden>工作表<select id="sheet"></select></label>
           </div>
-          <div class="quick-review">
-            <button class="button drawer-close" id="complete-review" type="button" disabled>整份線表一鍵核對</button>
-            <p class="muted" id="complete-review-status" role="status"></p>
-          </div>
+
+          <p id="selection-filter-hint" class="selection-filter-hint" role="status" hidden></p>
           <div class="toolbar">
             <input type="search" id="search" placeholder="搜尋線名、接頭、規格…" aria-label="搜尋備線清單">
             <select id="filter" aria-label="篩選核對狀態">
@@ -98,8 +96,12 @@
               <option value="revise">需修改</option>
             </select>
           </div>
-          <div class="table-wrap" tabindex="0" aria-label="備線清單表格">
+          <div class="table-wrap" role="region" tabindex="0" aria-label="備線清單表格">
             <table><thead id="table-head"></thead><tbody id="table-body"></tbody></table>
+          </div>
+          <div class="quick-review">
+            <button class="button drawer-close" id="complete-review" type="button" disabled>整份線表一鍵核對</button>
+            <p class="muted" id="complete-review-status" role="status"></p>
           </div>
           <div class="list-foot list-actions">
             <span id="row-count" aria-live="polite"></span>
@@ -115,13 +117,21 @@
       <section class="panel inspector" aria-labelledby="detail-title">
         <div class="panel-head">
           <div><h2 id="detail-title">現場核對</h2><p id="detail-name" class="muted"></p></div>
-          <span id="detail-status"></span>
+          <div class="detail-actions"><span id="detail-status"></span><button class="drawer-close" id="back-to-list" type="button">回清單</button></div>
         </div>
+          <div class="inspector-foot" id="review-footer">
+            <button class="button primary" id="save-reviews" type="button" hidden disabled>儲存核對結果</button>
+            <span id="save-status" aria-live="polite"></span>
+            <div class="review-navigation" role="group" aria-label="逐條核對"><button class="drawer-close" id="previous-wire" type="button">上一條</button><button class="drawer-close" id="next-wire" type="button">下一條</button></div>
+            <span id="review-operator"></span>
+          </div>
         <div id="empty-detail" class="empty" hidden>
           <p id="empty-detail-message" role="status"></p>
           <button id="clear-review-filter" class="drawer-close" type="button">清除搜尋與篩選</button>
         </div>
+        <div id="detail-filter-hint" class="selection-filter-hint" role="status" hidden></div>
         <form id="review" novalidate hidden>
+
           <figure class="wire-diagram" id="source-main">
             <figcaption>線材示意圖</figcaption>
             <div class="wire-ends">
@@ -181,11 +191,7 @@
             <label class="field note-field">修改事項／現場備註<textarea name="note" rows="2" maxlength="4000" placeholder="記錄差異、修改做法或待確認事項"></textarea></label>
           </div>
         </form>
-        <div class="inspector-foot" id="review-footer">
-          <button class="button primary" id="save-reviews" type="button" hidden disabled>儲存核對結果</button>
-          <span id="save-status" aria-live="polite"></span>
-          <span id="review-operator"></span>
-        </div>
+
       </section>
     </div>
     </div>
@@ -198,7 +204,7 @@
           </div>
           <div id="statistics-data" hidden>
             <div class="statistics-control"><button id="statistics-all" class="drawer-close" type="button" aria-pressed="true">顯示全部線表</button></div>
-            <div class="statistics-table" tabindex="0" role="region" aria-label="各線表核對狀態">
+            <div class="statistics-table statistics-stack" tabindex="0" role="region" aria-label="各線表核對狀態">
               <table><thead><tr><th scope="col">線表</th><th scope="col">需修改</th><th scope="col">待核對</th><th scope="col">已確認</th></tr></thead><tbody id="statistics-books"></tbody></table>
             </div>
           </div>
@@ -222,14 +228,14 @@
           <section class="panel statistics-section" aria-labelledby="statistics-issues-title">
             <div class="panel-head"><h3 id="statistics-issues-title">目前需修改的線材</h3></div>
             <p id="statistics-issues-empty" class="empty" hidden>目前沒有標記需修改的線材。</p>
-            <div id="statistics-issues-table" class="statistics-table" tabindex="0" role="region" aria-label="需修改線材清單">
+            <div id="statistics-issues-table" class="statistics-table statistics-stack" tabindex="0" role="region" aria-label="需修改線材清單">
               <table><thead><tr><th scope="col">線表與線號</th><th scope="col">需修改事項</th></tr></thead><tbody id="statistics-issues"></tbody></table>
             </div>
           </section>
           <section class="panel statistics-section" aria-labelledby="statistics-history-title">
             <div class="panel-head"><h3 id="statistics-history-title">修改紀錄</h3></div>
             <p id="statistics-history-empty" class="empty" hidden>這個範圍目前沒有修改紀錄。</p>
-            <div id="statistics-history-table" class="statistics-table" tabindex="0" role="region" aria-label="核對修改紀錄">
+            <div id="statistics-history-table" class="statistics-table statistics-stack" tabindex="0" role="region" aria-label="核對修改紀錄">
               <table><thead><tr><th scope="col">時間（台灣）與工號</th><th scope="col">線表與線號</th><th scope="col">修改前後</th></tr></thead><tbody id="statistics-history"></tbody></table>
             </div>
             <div class="statistics-control"><button type="button" id="statistics-more" class="drawer-close" hidden>顯示更多修改紀錄</button></div>
@@ -255,21 +261,24 @@
       <p id="workbook-empty" class="empty" hidden>目前沒有線表。</p>
     </nav>
   </dialog>
-  <dialog class="report-dialog" id="report-dialog" aria-labelledby="report-title">
+  <dialog class="report-dialog" id="report-dialog" aria-labelledby="report-title" closedby="any">
     <form id="report-form">
-      <div class="panel-head"><h2 id="report-title">匯出核對報告</h2></div>
+      <div class="panel-head"><h2 id="report-title">匯出核對報告</h2><button class="drawer-close" id="report-close" type="button" aria-label="關閉匯出核對報告">關閉</button></div>
       <fieldset id="report-options">
         <legend class="sr-only">選擇要匯出的線表</legend>
         <label class="report-option"><input type="checkbox" id="report-select-all">全選線表</label>
         <div id="report-workbooks" class="report-workbooks"></div>
       </fieldset>
       <div class="report-footer">
+        <p class="muted">「下載 Excel」匯出核對摘要；「依原檔格式匯出」將修改套入原始線表。</p>
+        <p id="report-draft-warning" class="draft-warning" role="status" hidden></p>
+        <button id="report-save-first" class="drawer-close" type="button" hidden>先儲存選取線表</button>
         <p id="report-count" class="muted" role="status"></p>
         <p id="report-error" class="workbook-message error" role="alert" hidden></p>
         <div class="report-actions">
-          <button class="button drawer-close" id="report-cancel" type="button">取消</button>
           <button class="button primary" id="report-download" type="submit" disabled>下載 Excel</button>
           <button class="button drawer-close" id="report-original" type="submit" disabled>依原檔格式匯出</button>
+          <button class="button drawer-close" id="report-cancel" type="button">取消</button>
         </div>
       </div>
     </form>

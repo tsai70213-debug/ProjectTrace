@@ -12,7 +12,12 @@ const adminStatistics = (() => {
   const booksBody = get("statistics-books");
   const more = get("statistics-more");
   const canvas = get("statistics-line");
-  const palette = { revise: "#ab4a25", pending: "#6886a3", complete: "#087574" };
+  const theme = getComputedStyle(document.documentElement);
+  const palette = {
+    revise: theme.getPropertyValue("--color-revise").trim(),
+    pending: theme.getPropertyValue("--color-muted").trim(),
+    complete: theme.getPropertyValue("--color-complete").trim(),
+  };
   const order = Object.keys(palette);
   const historyPageSize = 50;
   const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short" });
@@ -138,6 +143,7 @@ const adminStatistics = (() => {
     for (const [index, value] of cells.entries()) {
       const cell = node(index === 0 ? "th" : "td", "");
       if (index === 0) cell.scope = "row";
+      cell.dataset.label = body.closest("table").tHead.rows[0].cells[index]?.textContent ?? "";
       cell.append(value);
       row.append(cell);
     }
@@ -160,6 +166,7 @@ const adminStatistics = (() => {
     scope = workbook;
     historyLimit = historyPageSize;
     drawScope();
+    get("statistics-status").textContent = `目前顯示：${scope ? bookLabel(scope) : "全部線表"}`;
   }
 
   function drawScope() {
@@ -202,7 +209,7 @@ const adminStatistics = (() => {
     }
     const pie = get("statistics-pie");
     if (!stops.length) pie.style.removeProperty("--statistics-slices");
-    else pie.style.setProperty("--statistics-slices", stops.length === 1 ? stops[0].split(" ")[0] : `conic-gradient(${stops.join(", ")})`);
+    else pie.style.setProperty("--statistics-slices", stops.length === 1 ? palette[order.find((state) => counts[state] > 0)] : `conic-gradient(${stops.join(", ")})`);
   }
 
   function sourceLabel({ workbook, worksheet, wire }) {
@@ -290,15 +297,15 @@ const adminStatistics = (() => {
     const context = canvas.getContext("2d");
     if (!context) return;
     context.scale(ratio, ratio);
-    context.font = "12px system-ui";
+    context.font = `12px ${theme.getPropertyValue("--font-body").trim()}`;
     const peak = Math.max(...trend.map(([, count]) => count));
     const step = Math.max(1, Math.ceil(peak / 3));
     const left = Math.max(30, context.measureText(number.format(step * 3)).width + 9);
     const bottom = height - 27;
     const x = (index) => left + index * (width - left - 23) / (trend.length - 1);
     const y = (count) => bottom - count * (bottom - 14) / (step * 3);
-    context.fillStyle = "#52647a";
-    context.strokeStyle = "#dce5ee";
+    context.fillStyle = theme.getPropertyValue("--color-muted").trim();
+    context.strokeStyle = theme.getPropertyValue("--color-rule").trim();
     context.textAlign = "right";
     for (let tick = 0; tick <= 3; tick++) {
       const heightAt = y(tick * step);
@@ -333,6 +340,7 @@ const adminStatistics = (() => {
     tabList.addEventListener("keydown", (event) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
+      if (!tabs.includes(event.target)) return;
       const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : 1 - tabs.indexOf(event.target);
       tabs[index].focus();
     });

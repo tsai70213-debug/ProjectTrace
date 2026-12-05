@@ -374,18 +374,33 @@ function isSecondaryColumn(column) {
   return column === sheet.front || column === sheet.specification;
 }
 
-function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
-  if (!sheet) return;
+function matchingWires() {
+  if (!sheet) return [];
   const search = normalized($("search").value);
   const filter = $("filter").value;
-  const columns = listColumns();
-  const matches = sheet.wires.filter((wire) => {
+  return sheet.wires.filter((wire) => {
     return (filter === "all" || statusOf(wire) === filter) && wire.cells.some((cell) => normalized(cell).includes(search));
   });
+}
+
+function selectReviewWire(wire, moveFocus = true) {
+  drawDetail(wire);
+  drawTable();
+  if (moveFocus && window.matchMedia("(max-width: 1023px)").matches) {
+    $("detail-title").focus({ preventScroll: true });
+    $("detail-title").scrollIntoView({ block: "start" });
+  } else if (moveFocus) {
+    $("table-body").querySelector('.wire-button[aria-pressed="true"]')?.focus({ preventScroll: true });
+  }
+}
+
+function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
+  if (!sheet) return;
+  const columns = listColumns();
+  const matches = matchingWires();
   const matchesSelection = matches.includes(selected);
   if (applyFilter || matchesSelection) editingOutsideFilter = undefined;
   else if (preserveEditing) editingOutsideFilter = selected;
-  // An edit can change the row's status before its other fields have been entered.
   const hasPinnedSelection = Boolean(selected && editingOutsideFilter === selected);
   const visibleRows = hasPinnedSelection ? [...matches, selected] : matches;
   const body = $("table-body");
@@ -397,27 +412,35 @@ function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
     for (const column of columns) {
       const cell = row.insertCell();
       cell.classList.toggle("secondary-column", isSecondaryColumn(column));
+      cell.classList.toggle("serial-column", column === sheet.serial);
+      cell.classList.toggle("name-column", column === sheet.wireName);
+      cell.classList.toggle("length-column", column === sheet.length);
       if (column === sheet.wireName) {
         const button = node("button", wire.cells[column] || "查看項目", "wire-button");
         button.type = "button";
         button.setAttribute("aria-pressed", String(wire === selected));
+        if (sheet.serial >= 0 && sheet.serial !== sheet.wireName) {
+          button.append(node("span", `線號 ${wire.cells[sheet.serial] || "未填"}`, "mobile-wire-id"));
+        }
+        button.addEventListener("click", () => {
+          selectReviewWire(wire);
+        });
         cell.append(button);
       } else {
         const value = column === sheet.front ? wire.cells[column].split("\n")[0] : wire.cells[column];
         cell.textContent = value || "—";
-        if (column === sheet.serial || column === sheet.length) cell.className = "code";
+        if (column === sheet.serial || column === sheet.length) cell.classList.add("code");
       }
     }
     const results = node("div", "", "row-results");
     const content = contentResults[reviewFor(wire).content];
     results.append(badge(statusOf(wire)), node("span", content.label, "row-content " + content.tone));
-    if (hasPinnedSelection && wire === selected) results.append(node("span", "正在編輯 · 狀態已變更", "muted"));
+    if (hasPinnedSelection && wire === selected) results.append(node("span", "正在編輯，狀態已變更", "muted"));
     row.insertCell().append(results);
     row.addEventListener("click", (event) => {
-      if (!event.target.closest(".wire-button") && window.getSelection()?.isCollapsed === false) return;
-      drawDetail(wire);
-      drawTable();
-      $("detail-title").focus();
+      if (event.target.closest("button, input, select, textarea, a")) return;
+      if (window.getSelection()?.toString()) return;
+      selectReviewWire(wire);
     });
   }
   if (!visibleRows.length) {
@@ -425,8 +448,30 @@ function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
     cell.colSpan = columns.length + 1;
     cell.className = "empty";
     cell.textContent = "沒有符合條件的備線項目。";
+    const clear = node("button", "清除搜尋與篩選", "drawer-close");
+    clear.type = "button";
+    clear.addEventListener("click", clearWireFilters);
+    cell.append(clear);
   }
   $("row-count").textContent = `顯示 ${matches.length} / ${sheet.wires.length} 筆${hasPinnedSelection ? "，另保留編輯中線材" : ""}`;
+  const selectionIndex = matches.indexOf(selected);
+  $("previous-wire").disabled = selectionIndex <= 0;
+  $("next-wire").disabled = selectionIndex < 0 || selectionIndex >= matches.length - 1;
+  const outside = Boolean(selected && selectionIndex < 0);
+  for (const id of ["selection-filter-hint", "detail-filter-hint"]) {
+    const hint = $(id);
+    hint.hidden = !outside;
+    hint.replaceChildren();
+    if (outside) {
+      const clear = node("button", "清除搜尋與篩選", "drawer-close");
+      clear.type = "button";
+      clear.addEventListener("click", clearWireFilters);
+      hint.append(hasPinnedSelection
+        ? "目前線材的狀態已變更，保留編輯中項目以完成核對。"
+        : "原選取的線材不在篩選結果中，編輯區已收起，草稿與紀錄仍保留。", clear);
+    }
+  }
+  $("review").classList.toggle("outside-filter", outside);
   const selectedIsVisible = matchesSelection || hasPinnedSelection;
   const moveFocus = !selectedIsVisible && form.contains(document.activeElement);
   form.hidden = !selectedIsVisible;
@@ -435,13 +480,22 @@ function drawTable({ applyFilter = false, preserveEditing = false } = {}) {
   $("review-operator").hidden = !selectedIsVisible;
   $("review-footer").hidden = !selectedIsVisible && !cloudMode;
   $("empty-detail").hidden = selectedIsVisible;
-  if (!selectedIsVisible) {
-    $("empty-detail-message").textContent = matches.length
-      ? "原選取的線材不在搜尋或篩選結果中，請從清單重新選取。"
-      : "沒有符合條件的線材，請調整搜尋或篩選。";
-  }
+  if (!selectedIsVisible) $("empty-detail-message").textContent = matches.length
+    ? "請從清單重新選取線材。" : "沒有符合條件的線材，請調整搜尋或篩選。";
   if (cloudMode) updateCloudSaveButton();
   if (moveFocus) $("clear-review-filter").focus();
+}
+
+function clearWireFilters() {
+  $("search").value = "";
+  $("filter").value = "all";
+  drawTable({ applyFilter: true });
+}
+
+function navigateWire(offset) {
+  const matches = matchingWires();
+  const index = matches.indexOf(selected);
+  if (index >= 0 && matches[index + offset]) selectReviewWire(matches[index + offset]);
 }
 
 function updateDetail() {
@@ -541,7 +595,10 @@ function drawDetail(wire) {
   drawLengthFields(wire);
   fillReviewFields(reviewFor(wire));
   if (cloudMode) drawCloudDraftStatus();
-  else $("save-status").textContent = "核對紀錄儲存在此瀏覽器";
+  else {
+    $("save-status").textContent = invalidLengthInput() ? "調整量待填，未完成紀錄已保留在此瀏覽器。" : "核對紀錄儲存在此瀏覽器";
+    $("save-status").dataset.state = invalidLengthInput() ? "pending" : "saved";
+  }
   updateDetail();
 }
 
@@ -594,7 +651,11 @@ function syncValidation({ mode: select, amount: input, amountField, reference })
   amountField.hidden = !enabled;
   input.disabled = !enabled;
   input.setCustomValidity("");
-  if (enabled && (input.validity.badInput || (input.value !== "" && !(input.valueAsNumber > 0)))) {
+  if (enabled && input.value === "") {
+    input.setCustomValidity(cloudMode
+      ? "請填寫調整量；目前僅保留未完成紀錄，尚不能儲存至共用線表或匯出。"
+      : "請填寫調整量；未完成紀錄會保留在此瀏覽器，尚不能匯出。");
+  } else if (enabled && (input.validity.badInput || (input.value !== "" && !(input.valueAsNumber > 0)))) {
     input.setCustomValidity("請輸入大於 0 的毫米數。");
   } else if (enabled && input.value && reference !== null) {
     const result = adjustedLength(reference, mode, input.value);
@@ -621,6 +682,9 @@ function openSheet(index) {
   for (const column of [...listColumns(), -1]) {
     const cell = node("th", sheet.headers[column] || "核對狀態");
     if (column >= 0 && isSecondaryColumn(column)) cell.classList.add("secondary-column");
+    if (column >= 0 && column === sheet.serial) cell.classList.add("serial-column");
+    if (column >= 0 && column === sheet.wireName) cell.classList.add("name-column");
+    if (column >= 0 && column === sheet.length) cell.classList.add("length-column");
     cell.scope = "col";
     header.append(cell);
   }
@@ -931,15 +995,41 @@ function currentCloudDrafts() {
 
 function drawCloudDraftStatus(messageText = "") {
   const count = currentCloudDrafts().length;
+  const incomplete = count ? incompleteAdjustment(workbooks[activeWorkbook], true, currentCloudDrafts().map(([, edit]) => edit)) : "";
   updateCloudSaveButton(count);
-  $("save-status").textContent = messageText || (cloudWriteRunning ? "正在儲存核對結果…"
+  $("save-status").textContent = messageText || incomplete || (cloudWriteRunning ? "正在儲存核對結果…"
     : count ? `${count} 筆修改待儲存` : "目前沒有待儲存的修改");
+  $("save-status").dataset.state = messageText && /無法|尚未|重試/.test(messageText) ? "error" : count ? "pending" : "saved";
+  $("save-reviews").setAttribute("aria-busy", String(cloudWriteRunning));
+  if (reportDialog.open) updateReportSelection();
 }
 
 function updateCloudSaveButton(count = currentCloudDrafts().length) {
   $("complete-review").disabled = cloudWriteRunning || !workbooks[activeWorkbook]?.reviewsReady;
+  const incomplete = count ? incompleteAdjustment(workbooks[activeWorkbook], true, currentCloudDrafts().map(([, edit]) => edit)) : "";
   $("save-reviews").disabled = cloudWriteRunning || form.inert || !count
-    || invalidLengthInput();
+    || Boolean(incomplete);
+}
+
+function incompleteAdjustment(book, includeDraft = true, wireRows) {
+  for (const worksheet of book.data.sheets) {
+    for (const wire of worksheet.wires) {
+      if (wireRows && !wireRows.some((edit) => edit.worksheet === worksheet.name && edit.row === wire.row)) continue;
+      const review = loadReview(wire, worksheet, includeDraft, book);
+      for (const segment of wire.lengths ?? [null]) {
+        const suffix = segment ? "@" + segment.row : "";
+        const mode = review["lengthMode" + suffix];
+        if (!needsAdjustment(mode)) continue;
+        const amount = Number(review["adjustment" + suffix]);
+        const original = segment?.cells[worksheet.length] ?? wire.cells[worksheet.length];
+        const adjusted = adjustedLength(designLength(wire, worksheet, original), mode, amount);
+        if (!(amount > 0) || !Number.isFinite(amount) || (adjusted !== null && !(adjusted > 0))) {
+          return `${book.data.name}，${worksheet.name}，原表第 ${segment?.row ?? wire.row} 列的線長調整量尚未完成。`;
+        }
+      }
+    }
+  }
+  return "";
 }
 
 function invalidLengthInput() {
@@ -967,10 +1057,15 @@ function clearSavedDraft(key, saved) {
   }
 }
 
-async function saveCloudReviews() {
-  if (!operator || cloudWriteRunning || form.inert || invalidLengthInput()) return;
-  const edits = currentCloudDrafts();
-  if (!edits.length) return;
+async function saveCloudReviews(book = workbooks[activeWorkbook]) {
+  if (!operator || cloudWriteRunning || !book) return false;
+  const edits = [...cloudPending].filter(([, edit]) => edit.id === book.id);
+  const incomplete = incompleteAdjustment(book, true, edits.map(([, edit]) => edit));
+  if (incomplete) {
+    drawCloudDraftStatus(incomplete);
+    return false;
+  }
+  if (!edits.length) return true;
   const workbookId = edits[0][1].id;
   const generation = cloudSession;
   let result = "";
@@ -1010,6 +1105,7 @@ async function saveCloudReviews() {
       drawCloudDraftStatus(feedback);
     }
   }
+  return generation === cloudSession && ![...cloudPending.values()].some((edit) => edit.id === workbookId);
 }
 
 function cloudSignInRequired(error) {
@@ -1368,6 +1464,8 @@ $("operator-form").addEventListener("submit", async (event) => {
   let actor = { employeeId, role: "" };
   if (cloudMode) {
     submit.disabled = true;
+    submit.setAttribute("aria-busy", "true");
+    submit.textContent = "正在登入…";
     try {
       const response = await cloudRequest("/_session", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -1381,6 +1479,8 @@ $("operator-form").addEventListener("submit", async (event) => {
       return;
     } finally {
       submit.disabled = false;
+      submit.setAttribute("aria-busy", "false");
+      submit.textContent = "進入備線核對台";
     }
     accessInput.value = "";
   }
@@ -1420,7 +1520,7 @@ employeeInput.addEventListener("input", () => employeeInput.setCustomValidity(""
 $("switch-operator").addEventListener("click", () => {
   if (!operator) return;
   switchWithUnsavedDrafts = false;
-  switchOperatorStatus.textContent = "";
+  switchOperatorStatus.textContent = cloudMode && cloudPending.size ? "尚有未儲存的修改，草稿會保留在此瀏覽器。" : "";
   switchOperatorDialog.showModal();
 });
 switchOperatorDialog.addEventListener("cancel", (event) => {
@@ -1463,7 +1563,15 @@ function updateReportSelection() {
   const count = reportWorkbooks.querySelectorAll("input:checked").length;
   reportSelectAll.checked = count === reportBooks.length;
   reportSelectAll.indeterminate = count > 0 && count < reportBooks.length;
-  reportDownload.disabled = !count || Boolean(reportRequest);
+  const selectedBooks = Array.from(reportWorkbooks.querySelectorAll("input:checked"), (option) => reportBooks[Number(option.value)]);
+  const drafts = cloudMode ? [...cloudPending.values()].filter((edit) => selectedBooks.some((book) => book.id === edit.id)) : [];
+  const draftWarning = $("report-draft-warning");
+  draftWarning.hidden = !drafts.length;
+  draftWarning.textContent = drafts.length ? `選取線表有 ${drafts.length} 筆修改尚未儲存。請先儲存，再匯出包含這些修改的報告。` : "";
+  $("report-save-first").hidden = !drafts.length;
+  $("report-save-first").disabled = cloudWriteRunning || Boolean(reportRequest);
+  $("report-close").disabled = Boolean(reportRequest);
+  reportDownload.disabled = !count || Boolean(reportRequest) || cloudWriteRunning || Boolean(drafts.length);
   reportOriginal.disabled = reportDownload.disabled;
   $("report-count").textContent = reportRequest ? "正在準備核對報告…" : `已選 ${count} / ${reportBooks.length} 份線表`;
 }
@@ -1498,6 +1606,21 @@ reportOptions.addEventListener("change", (event) => {
   updateReportSelection();
 });
 $("report-cancel").addEventListener("click", closeReportDialog);
+$("report-close").addEventListener("click", closeReportDialog);
+$("report-save-first").addEventListener("click", async () => {
+  const selectedBooks = Array.from(reportWorkbooks.querySelectorAll("input:checked"), (option) => reportBooks[Number(option.value)]);
+  $("report-error").hidden = true;
+  for (const book of selectedBooks) {
+    if (!await saveCloudReviews(book)) {
+      if (!reportDialog.open) return;
+      const pending = [...cloudPending.values()].filter((edit) => edit.id === book.id);
+      $("report-error").textContent = incompleteAdjustment(book, true, pending) || "尚有修改未儲存，請重試後再匯出。";
+      $("report-error").hidden = false;
+      break;
+    }
+  }
+  updateReportSelection();
+});
 reportDialog.addEventListener("cancel", () => {
   reportRequest?.abort();
 });
@@ -1506,6 +1629,10 @@ $("report-form").addEventListener("submit", async (event) => {
   if (!operator || reportRequest) return;
   const books = Array.from(reportWorkbooks.querySelectorAll("input:checked"), (option) => reportBooks[Number(option.value)]);
   if (!books.length) return;
+  if (cloudWriteRunning || (cloudMode && [...cloudPending.values()].some((edit) => books.some((book) => book.id === edit.id)))) {
+    updateReportSelection();
+    return;
+  }
   const request = new AbortController();
   const originalFormat = event.submitter === reportOriginal;
   reportRequest = request;
@@ -1516,13 +1643,17 @@ $("report-form").addEventListener("submit", async (event) => {
   try {
     if (cloudMode) await Promise.all(books.map((book) => refreshCloudReviews(book, request.signal)));
     if (request.signal.aborted) return;
+    for (const book of books) {
+      const incomplete = incompleteAdjustment(book, false);
+      if (incomplete) throw new Error(incomplete + " 請補齊後再匯出。");
+    }
     if (originalFormat) await exportOriginalReport(books, request.signal);
     else exportReviewReport(books);
     if (request.signal.aborted) return;
     reportDialog.close();
   } catch (error) {
     if (!request.signal.aborted && (!cloudMode || !cloudSignInRequired(error))) {
-      $("report-error").textContent = originalFormat && !error.status && error.message
+      $("report-error").textContent = !error.status && error.message
         ? error.message : "無法匯出核對報告，請重試。";
       $("report-error").hidden = false;
     }
@@ -1553,7 +1684,7 @@ form.addEventListener("input", (event) => {
   const control = lengthControls.find(({ mode, amount }) => target === mode || target === amount);
   if (control) {
     const { mode, amount } = control;
-    if (target === mode && !needsAdjustment(mode.value)) amount.value = "";
+    if (target === mode && (!needsAdjustment(mode.value) || !amount.validity.valid)) amount.value = "";
     syncValidation(control);
     review[mode.name] = mode.value;
     review[amount.name] = needsAdjustment(mode.value) && amount.validity.valid ? amount.value : "";
@@ -1583,7 +1714,10 @@ function applyReviewEdit(previous, review, target, names) {
     else updateCloudSaveButton();
   } else {
     const saved = saveLocalReview(selected, sheet, previous, review, target, names);
-    $("save-status").textContent = saved ? "已儲存至此瀏覽器" : "瀏覽器無法儲存，請保留此頁。";
+    $("save-status").textContent = saved
+      ? invalidLengthInput() ? "調整量待填，未完成紀錄已保留在此瀏覽器。" : "已儲存至此瀏覽器"
+      : "瀏覽器無法儲存，請保留此頁。";
+    $("save-status").dataset.state = !saved ? "error" : invalidLengthInput() ? "pending" : "saved";
   }
   updateDetail();
   drawSummary();
@@ -1677,6 +1811,14 @@ $("clear-review-filter").addEventListener("click", () => {
   drawTable({ applyFilter: true });
   $("search").focus();
 });
+$("previous-wire").addEventListener("click", () => navigateWire(-1));
+$("next-wire").addEventListener("click", () => navigateWire(1));
+$("back-to-list").addEventListener("click", () => {
+  const target = $("table-body").querySelector('.wire-button[aria-pressed="true"]') ?? $("list-title");
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "center" });
+});
+
 workbookToggle.addEventListener("click", () => {
   workbookDrawer.showModal();
   workbookToggle.setAttribute("aria-expanded", "true");
@@ -1684,23 +1826,24 @@ workbookToggle.addEventListener("click", () => {
 });
 $("workbook-close").addEventListener("click", () => workbookDrawer.close());
 if (!("closedBy" in HTMLDialogElement.prototype)) {
-  let backdropPointer = null;
-  const isOutsideDrawer = ({ clientX, clientY }) => {
-    const { left, right, top, bottom } = workbookDrawer.getBoundingClientRect();
-    return clientX < left || clientX >= right || clientY < top || clientY >= bottom;
-  };
-  workbookDrawer.addEventListener("pointerdown", (event) => {
-    if (event.isPrimary) backdropPointer = isOutsideDrawer(event) ? event.pointerId : null;
-  });
-  workbookDrawer.addEventListener("pointerup", (event) => {
-    if (event.pointerId !== backdropPointer) return;
-    backdropPointer = null;
-    if (isOutsideDrawer(event)) workbookDrawer.close();
-  });
-  workbookDrawer.addEventListener("pointercancel", (event) => {
-    if (event.pointerId === backdropPointer) backdropPointer = null;
-  });
+  for (const dialog of [workbookDrawer, reportDialog]) {
+    let backdropPointer = null;
+    const outside = ({ clientX, clientY }) => {
+      const { left, right, top, bottom } = dialog.getBoundingClientRect();
+      return clientX < left || clientX >= right || clientY < top || clientY >= bottom;
+    };
+    dialog.addEventListener("pointerdown", (event) => {
+      if (event.isPrimary) backdropPointer = outside(event) ? event.pointerId : null;
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (event.pointerId !== backdropPointer) return;
+      backdropPointer = null;
+      if (outside(event)) dialog === reportDialog ? closeReportDialog() : dialog.close();
+    });
+    dialog.addEventListener("pointercancel", () => { backdropPointer = null; });
+  }
 }
+reportDialog.addEventListener("close", () => reportRequest?.abort());
 workbookDrawer.addEventListener("close", () => {
   workbookToggle.setAttribute("aria-expanded", "false");
 });
@@ -1732,7 +1875,7 @@ $("refresh-reviews").addEventListener("click", async (event) => {
     button.disabled = !workbooks[activeWorkbook];
   }
 });
-$("save-reviews").addEventListener("click", saveCloudReviews);
+$("save-reviews").addEventListener("click", () => saveCloudReviews());
 $("import").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", async (event) => {
   const files = [...event.target.files];
@@ -1744,6 +1887,7 @@ $("file").addEventListener("change", async (event) => {
   workbookMessage("正在讀取 Excel…");
   try {
     const failures = [];
+    const notices = [];
     let imported = 0;
     let archived = 0;
     let lastWorkbook = activeWorkbook;
@@ -1776,7 +1920,6 @@ $("file").addEventListener("change", async (event) => {
         track("workbook_import_failed", { workbook: file.name, message: detail }, importingOperator);
       }
     }
-    const notices = [];
     let saved = true;
     if (imported) {
       if (cloudMode) {

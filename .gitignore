@@ -8,3 +8,8 @@ wiring-review-backup*.json
 !.env.example
 /node_modules/
 /dist/
+/.agents/
+/.hallmark/
+/wiring-demo/.hallmark/
+/reports/
+/skills-lock.json
