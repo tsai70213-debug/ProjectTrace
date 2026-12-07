@@ -205,7 +205,7 @@
           <div id="statistics-data" hidden>
             <div class="statistics-control"><button id="statistics-all" class="drawer-close" type="button" aria-pressed="true">顯示全部線表</button></div>
             <div class="statistics-table statistics-stack" tabindex="0" role="region" aria-label="各線表核對狀態">
-              <table><thead><tr><th scope="col">線表</th><th scope="col">需修改</th><th scope="col">待核對</th><th scope="col">已確認</th></tr></thead><tbody id="statistics-books"></tbody></table>
+              <table><thead><tr><th scope="col">線表</th><th scope="col">待修改</th><th scope="col">已修改</th><th scope="col">待核對</th><th scope="col">已確認</th></tr></thead><tbody id="statistics-books"></tbody></table>
             </div>
           </div>
         </section>
@@ -226,10 +226,13 @@
             </section>
           </div>
           <section class="panel statistics-section" aria-labelledby="statistics-issues-title">
-            <div class="panel-head"><h3 id="statistics-issues-title">目前需修改的線材</h3></div>
+            <div class="panel-head"><h3 id="statistics-issues-title">目前需修改的線材</h3>
+              <label>顯示 <select id="issue-filter"><option value="open">待修改</option><option value="fixed">已修改</option></select></label>
+            </div>
+            <p id="issue-feedback" role="status"></p>
             <p id="statistics-issues-empty" class="empty" hidden>目前沒有標記需修改的線材。</p>
             <div id="statistics-issues-table" class="statistics-table statistics-stack" tabindex="0" role="region" aria-label="需修改線材清單">
-              <table><thead><tr><th scope="col">線表與線號</th><th scope="col">需修改事項</th></tr></thead><tbody id="statistics-issues"></tbody></table>
+              <table><thead><tr><th scope="col">線表與線號</th><th scope="col">需修改事項</th><th scope="col">管理員確認</th></tr></thead><tbody id="statistics-issues"></tbody></table>
             </div>
           </section>
           <section class="panel statistics-section" aria-labelledby="statistics-history-title">

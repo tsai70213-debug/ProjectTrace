@@ -92,6 +92,7 @@ function createDatabase(connectionString) {
         revision integer NOT NULL DEFAULT 1,
         PRIMARY KEY (workbook_id, worksheet, row_number)
       )`,
+      tx`ALTER TABLE public.projecttrace_shared_reviews ADD COLUMN IF NOT EXISTS modification_confirmation jsonb`,
     ], queryOptions())).catch((error) => {
       sharedTablesReady = undefined;
       throw error;
@@ -153,10 +154,25 @@ function createDatabase(connectionString) {
     },
     async listStatisticsReviews() {
       await prepareShared();
-      return sql.query(`SELECT review.workbook_id, review.worksheet, review.row_number, review.review_data, review.history
+      return sql.query(`SELECT review.workbook_id, review.worksheet, review.row_number, review.review_data, review.history,
+        review.revision, review.modification_confirmation
         FROM public.projecttrace_shared_reviews AS review
         JOIN public.projecttrace_shared_workbooks AS workbook ON workbook.id = review.workbook_id
         WHERE workbook.withdrawn_at IS NULL`, [], queryOptions());
+    },
+    async confirmModification({ id, worksheet, row, revision, checked }, employeeId) {
+      await prepareShared();
+      const [saved] = await sql.query(`UPDATE public.projecttrace_shared_reviews AS r
+        SET modification_confirmation = CASE WHEN $5::boolean THEN
+          jsonb_build_object('employeeId', $6::text, 'at', now()) ELSE NULL END, revision = revision + 1
+        FROM public.projecttrace_shared_workbooks AS w
+        WHERE w.id=r.workbook_id AND w.withdrawn_at IS NULL AND r.workbook_id=$1 AND r.worksheet=$2
+          AND r.row_number=$3 AND r.revision=$4 AND (r.modification_confirmation IS NULL)=$5
+          AND (r.review_data->>'revise'='true' OR r.review_data->>'content'='wrong'
+            OR EXISTS (SELECT 1 FROM jsonb_each_text(r.review_data)
+              WHERE key ~ '^lengthMode(@[0-9]+)?$' AND value IN ('increase','decrease')))
+        RETURNING r.revision`, [id, worksheet, row, revision, checked, employeeId], queryOptions());
+      return Boolean(saved);
     },
     async patchSharedReview({ id, worksheet, row, changes, employeeId, onlyWhenPending = [] }) {
       await Promise.all([prepareShared(), prepareTracking()]);
@@ -180,7 +196,15 @@ function createDatabase(connectionString) {
              FROM jsonb_each($4::jsonb) WHERE value IS DISTINCT FROM $6::jsonb->key)
           )) FROM active WHERE true
           ON CONFLICT (workbook_id, worksheet, row_number) DO UPDATE
-          SET (review_data, employee_id, updated_at, revision, history) = (
+          SET modification_confirmation = CASE WHEN EXISTS (
+            SELECT 1 FROM jsonb_each($4::jsonb) WHERE ${canApply} AND
+              (key IN ('note','revise') OR (key LIKE 'adjustment%' AND
+                 coalesce(existing.review_data->>key, '') IS DISTINCT FROM ($4::jsonb->>key)) OR
+               (key='content' AND (value='"wrong"'::jsonb OR existing.review_data->>key='wrong')) OR
+               (key LIKE 'lengthMode%' AND (value IN ('"increase"'::jsonb,'"decrease"'::jsonb)
+                 OR existing.review_data->>key IN ('increase','decrease'))))
+          ) THEN NULL ELSE existing.modification_confirmation END,
+          (review_data, employee_id, updated_at, revision, history) = (
             SELECT existing.review_data || jsonb_object_agg(key, value), EXCLUDED.employee_id, now(),
               existing.revision + 1, existing.history || jsonb_build_array(jsonb_build_object(
                 'employeeId', $5::text, 'at', now(), 'changes',

@@ -104,6 +104,9 @@ h1 { font-size: clamp(1.8rem, 3.65vw, 3.1rem); line-height: 1.15; margin: 8px 0 
 .statistics-table .muted { display: block; }
 .statistics-book { min-height: 44px; padding: 0 4px; border: 0; color: var(--accent); background: transparent; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
 .statistics-book[aria-pressed="true"], #statistics-all[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .25em; }
+#statistics-issues label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+#statistics-issues label + span { display: block; }
+#issue-feedback:empty { display: none; }
 .statistics-needs-revision { color: var(--revise); font-weight: 750; }
 @media (max-width: 680px) {
   .statistics-charts { grid-template-columns: minmax(0, 1fr); }
@@ -462,7 +465,7 @@ html { scroll-padding-bottom: 180px; }
   .statistics-stack tr { padding: 16px; border-bottom: 1px solid var(--color-rule); }
   .statistics-stack :is(td, th) { padding: 8px 0; border: 0; white-space: normal; font-variant-numeric: tabular-nums; }
   .statistics-stack :is(td, th)::before { content: attr(data-label); display: block; color: var(--color-muted); font-size: .8125rem; font-weight: 500; margin-bottom: 4px; }
-  .statistics-stack:has(#statistics-books) tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .statistics-stack:has(#statistics-books) tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .statistics-stack:has(#statistics-books) th { grid-column: 1 / -1; }
   .statistics-stack:has(#statistics-books) td { padding-block: 4px; }
 }

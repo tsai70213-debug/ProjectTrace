@@ -1740,6 +1740,13 @@ form.addEventListener("input", (event) => {
 });
 
 function saveLocalReview(wire, worksheet, previous, review, target, names) {
+  const issueChanged = names.some((field) => {
+    if ((previous[field] ?? "") === (review[field] ?? "")) return false;
+    if (field === "content") return previous.content === "wrong" || review.content === "wrong";
+    if (field.startsWith("lengthMode")) return needsAdjustment(previous[field]) || needsAdjustment(review[field]);
+    return true;
+  });
+  if (issueChanged || previous.priorLengthIssue !== review.priorLengthIssue) review.editVersion = (previous.editVersion ?? 0) + 1;
   const entry = recordReview(previous, review, target, names);
   const key = reviewKey(wire, worksheet);
   const saved = writeStorage(key, review);

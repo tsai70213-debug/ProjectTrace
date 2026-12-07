@@ -96,6 +96,19 @@ export function PATCH(request) {
   });
 }
 
+export function POST(request) {
+  return handle(request, async (db, params, actor) => {
+    if (params.get("view") !== "confirmation") return reply(400, { error: "view" });
+    const data = await request.json().catch(() => null);
+    if (!data || !validId.test(data.id ?? "") || typeof data.worksheet !== "string" ||
+      !data.worksheet.length || data.worksheet.length > 31 || !Number.isInteger(data.row) ||
+      data.row < 1 || data.row > 1048576 || !Number.isSafeInteger(data.revision) ||
+      data.revision < 1 || typeof data.checked !== "boolean") return reply(400, { error: "confirmation" });
+    return await db.confirmModification(data, actor.employeeId)
+      ? reply(200, { saved: true }) : reply(412, { error: "review_changed" });
+  }, { administrator: true });
+}
+
 export function DELETE(request) {
   return handle(request, async (db, params) => {
     const id = params.get("id");

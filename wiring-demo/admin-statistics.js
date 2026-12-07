@@ -8,6 +8,9 @@ const adminStatistics = (() => {
   const nativeFocus = "focusGroup" in HTMLElement.prototype;
   const refreshButton = get("statistics-refresh");
   const status = get("statistics-status");
+  const issueFilter = get("issue-filter");
+  const feedback = get("issue-feedback");
+  let saving;
   const allButton = get("statistics-all");
   const booksBody = get("statistics-books");
   const more = get("statistics-more");
@@ -15,6 +18,7 @@ const adminStatistics = (() => {
   const theme = getComputedStyle(document.documentElement);
   const palette = {
     revise: theme.getPropertyValue("--color-revise").trim(),
+    fixed: theme.getPropertyValue("--color-accent").trim(),
     pending: theme.getPropertyValue("--color-muted").trim(),
     complete: theme.getPropertyValue("--color-complete").trim(),
   };
@@ -39,6 +43,10 @@ const adminStatistics = (() => {
   }
 
   function setEnabled(enabled) {
+    saving?.abort();
+    saving = undefined;
+    issueFilter.value = "open";
+    feedback.textContent = "";
     request?.abort();
     request = undefined;
     refreshButton.disabled = false;
@@ -57,7 +65,7 @@ const adminStatistics = (() => {
   }
 
   function emptyCounts() {
-    return { pending: 0, complete: 0, revise: 0 };
+    return { pending: 0, complete: 0, revise: 0, fixed: 0 };
   }
 
   function summarize(workbook, records) {
@@ -70,9 +78,14 @@ const adminStatistics = (() => {
         const review = records ? { ...blankReview, ...saved?.review_data, history: saved?.history }
           : loadReview(wire, worksheet, false, workbook);
         const state = statusOf(wire, review);
-        counts[state]++;
+        let confirmation = saved?.modification_confirmation;
+        if (!records && state === "revise") {
+          const local = readStorage("modification:" + reviewKey(wire, worksheet, workbook));
+          if (local && local.version === (review.editVersion ?? null)) confirmation = local;
+        }
+        counts[state === "revise" && confirmation ? "fixed" : state]++;
         if (state !== "revise" && !review.history?.length) continue;
-        const line = { workbook, worksheet, wire, review };
+        const line = { workbook, worksheet, wire, review, confirmation, revision: saved?.revision };
         if (state === "revise") issues.push(line);
         for (const event of review.history ?? []) {
           const date = new Date(event.at);
@@ -93,7 +106,7 @@ const adminStatistics = (() => {
   }
 
   async function refresh() {
-    if (tabList.hidden || request) return;
+    if (tabList.hidden || request || saving) return;
     const pending = new AbortController();
     request = pending;
     refreshButton.disabled = true;
@@ -203,7 +216,7 @@ const adminStatistics = (() => {
       const chip = node("i", "", "dot");
       chip.style.backgroundColor = palette[state];
       chip.setAttribute("aria-hidden", "true");
-      label.append(chip, statuses[state]);
+      label.append(chip, state === "fixed" ? "已修改" : state === "revise" ? "待修改" : statuses[state]);
       entry.append(label, node("dd", `${number.format(counts[state])} 筆 · ${percentage.format(part)}`));
       legend.append(entry);
     }
@@ -242,10 +255,54 @@ const adminStatistics = (() => {
     return field;
   }
 
-  function drawIssues(issues) {
+  async function changeConfirmation(item, checkbox) {
+    const checked = checkbox.checked;
+    checkbox.checked = !checked;
+    if (request || saving || tabList.hidden) return;
+    const pending = new AbortController();
+    saving = pending;
+    checkbox.disabled = true;
+    refreshButton.disabled = true;
+    feedback.textContent = "正在儲存修改確認…";
+    const { workbook, worksheet, wire, review } = item;
+    try {
+      if (cloudMode) {
+        await cloudRequest("/_shared?view=confirmation", {
+          method: "POST", signal: pending.signal, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: workbook.id, worksheet: worksheet.name, row: wire.row, revision: item.revision, checked }),
+        });
+      } else {
+        const current = loadReview(wire, worksheet, false, workbook);
+        const key = "modification:" + reviewKey(wire, worksheet, workbook);
+        const last = readStorage(key);
+        const version = current.editVersion ?? null;
+        const existing = last?.version === version ? last : null;
+        if (current.editVersion !== review.editVersion || statusOf(wire, current) !== "revise" ||
+          (existing?.at ?? null) !== (item.confirmation?.at ?? null)) throw Object.assign(new Error(), { status: 412 });
+        if (!writeStorage(key, checked ? { version, employeeId: operator, at: new Date().toISOString() } : null)) throw new Error();
+      }
+      if (!pending.signal.aborted) feedback.textContent = checked ? "已標記為已修改。" : "已移回待修改。";
+    } catch (error) {
+      if (pending.signal.aborted || (cloudMode && cloudSignInRequired(error))) return;
+      feedback.textContent = error.status === 412 ? "紀錄已更新，請核對最新內容後再勾選。" : "無法確認儲存結果，請重新整理後再試。";
+    } finally {
+      if (saving === pending) {
+        saving = undefined;
+        refreshButton.disabled = false;
+        checkbox.disabled = false;
+        if (document.activeElement === checkbox || document.activeElement === document.body) issueFilter.focus({ preventScroll: true });
+        await refresh();
+      }
+    }
+  }
+
+  function drawIssues(allIssues) {
+    const fixed = issueFilter.value === "fixed";
+    const issues = allIssues.filter((item) => Boolean(item.confirmation) === fixed);
     const body = get("statistics-issues");
     body.replaceChildren();
     get("statistics-issues-empty").hidden = !!issues.length;
+    get("statistics-issues-empty").textContent = fixed ? "目前沒有已修改的線材。" : "目前沒有待修改的線材。";
     get("statistics-issues-table").hidden = !issues.length;
     for (const item of issues) {
       const { wire, worksheet, review } = item;
@@ -268,7 +325,16 @@ const adminStatistics = (() => {
       if (review.note) details.push(review.note);
       const list = node("ul", "");
       for (const detail of details) list.append(node("li", detail));
-      addRow(body, [sourceLabel(item, true), list]);
+      const control = node("div", "");
+      const label = node("label", "");
+      const checkbox = node("input", "");
+      checkbox.type = "checkbox";
+      checkbox.checked = fixed;
+      checkbox.addEventListener("change", () => changeConfirmation(item, checkbox));
+      label.append(checkbox, " 已修改");
+      control.append(label);
+      if (fixed) control.append(node("span", item.confirmation.employeeId + " · " + taipeiTime.format(new Date(item.confirmation.at)), "muted"));
+      addRow(body, [sourceLabel(item, true), list, control]);
     }
   }
 
@@ -368,6 +434,7 @@ const adminStatistics = (() => {
     });
   }
   refreshButton.addEventListener("click", refresh);
+  issueFilter.addEventListener("change", drawScope);
   allButton.addEventListener("click", () => selectScope(null));
   more.addEventListener("click", () => { historyLimit += historyPageSize; drawHistory(); });
   new ResizeObserver(paintTrend).observe(canvas);
