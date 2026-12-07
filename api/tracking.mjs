@@ -29,6 +29,9 @@ export async function POST(request) {
   }
   if (!entry) return new Response(null, { status: 400, headers });
   if (entry.employeeId !== actor.employeeId) return new Response(null, { status: 403, headers });
+  if (entry.action === "report_export" && entry.details.revised === true && actor.role !== "admin") {
+    return new Response(null, { status: 403, headers });
+  }
 
   try {
     database ??= createDatabase(process.env.DATABASE_URL?.trim());

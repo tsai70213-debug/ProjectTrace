@@ -143,7 +143,77 @@ const workbookExport = (() => {
     };
   }
 
-  function patchXlsx(bytes, changes) {
+  const revisionLabel = /^(\s*版次\s*[:：]\s*)(\d+)(.*)$/s;
+  const revisionDate = /^(\s*)(\d{2}|\d{4})([/.\-年])(\d{1,2})([/.\-月])(\d{1,2})(日?)(?:(\s+)(\d{1,2}):(\d{2})(:\d{2})?)?(\s*)$/;
+
+  function formattedRevisionDate(text, [year, month, day, hour, minute, second]) {
+    const match = text.match(revisionDate);
+    if (!match) return null;
+    const [, start, oldYear, first, oldMonth, next, oldDay, suffix, space, oldHour, , seconds, end] = match;
+    const display = (value, template) => template.length === 1 ? String(Number(value)) : value;
+    const clock = space ? `${space}${display(hour, oldHour)}:${minute}${seconds ? `:${second}` : ""}` : "";
+    return `${start}${year.slice(-oldYear.length)}${first}${display(month, oldMonth)}${next}${display(day, oldDay)}${suffix}${clock}${end}`;
+  }
+
+  function revisionEdits(workbook, worksheetNames, stamp, changes) {
+    const parts = stamp.match(/\d+/g);
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+    const dayNumber = (Date.UTC(year, month - 1, day) - Date.UTC(1899, 11, 30)) / 86400000
+      - (workbook.Workbook?.WBProps?.date1904 ? 1462 : 0);
+    const fraction = (hour * 3600 + minute * 60 + second) / 86400;
+    const preserveStyles = new Map();
+    let originalRevision;
+    for (const name of workbook.SheetNames) {
+      const sheet = workbook.Sheets[name];
+      const candidates = Object.entries(sheet).filter(([address, cell]) => /^[A-Z]+[1-9]\d*$/.test(address)
+        && XLSX.utils.decode_cell(address).r < 12 && typeof cell.v === "string" && /^\s*版次\s*[:：]/.test(cell.v));
+      if (!candidates.length && !worksheetNames.has(name)) continue;
+      const [address, cell] = candidates[0] ?? [];
+      const match = cell?.v.match(revisionLabel);
+      if (candidates.length !== 1 || !match || cell.f || cell.F || cell.r?.includes("<r>")) {
+        throw new Error(`工作表「${name}」的版次無法唯一辨識或寫入。`);
+      }
+      const [, label, digits, tail] = match;
+      const revision = Number(digits);
+      if (!Number.isSafeInteger(revision + 1) || (originalRevision !== undefined && originalRevision !== revision)) {
+        throw new Error(`工作表「${name}」的版次超出可用範圍或與其他工作表不一致。`);
+      }
+      originalRevision = revision;
+      const next = String(revision + 1).padStart(digits.length, "0");
+      const edits = changes.get(name) ?? new Map();
+      const addresses = new Set([address]);
+      const inline = tail.trim() ? formattedRevisionDate(tail, parts) : null;
+      if (inline !== null && /^\s/.test(tail)) {
+        edits.set(address, label + next + inline);
+      } else {
+        const { r, c } = XLSX.utils.decode_cell(address);
+        const dateAddress = XLSX.utils.encode_cell({ r, c: c + 1 });
+        const date = sheet[dateAddress];
+        let value = null;
+        if (!tail.trim() && date && !date.f && !date.F && !date.r?.includes("<r>")) {
+          if (date.t === "n" && date.z && XLSX.SSF.is_date(date.z) && /[dy]/i.test(date.z)) {
+            value = dayNumber + (/[hs]/i.test(date.z) ? fraction : 0);
+          } else if (date.t === "s") value = formattedRevisionDate(date.v, parts);
+        }
+        if (value !== null) {
+          edits.set(address, label + next + tail);
+          edits.set(dateAddress, value);
+          addresses.add(dateAddress);
+        } else if (!tail.trim() && (!date || (date.v === "" && !date.f && !date.F))) {
+          // Some templates only have a version label. Put the timestamp in that same cell.
+          edits.set(address, `${label}${next}  ${stamp.replaceAll("-", "/")}${tail}`);
+        } else {
+          throw new Error(`工作表「${name}」的版次旁找不到可寫入的修訂日期。`);
+        }
+      }
+      changes.set(name, edits);
+      preserveStyles.set(name, addresses);
+    }
+    if (originalRevision === undefined) throw new Error("找不到可寫入的版次表頭。");
+    return { originalRevision, exportedRevision: originalRevision + 1, preserveStyles };
+  }
+
+  function patchXlsx(bytes, changes, preserveStyles) {
     const archive = readArchive(bytes);
     const [, root] = xmlPart(archive, "_rels/.rels");
     const office = Array.from(root.getElementsByTagNameNS("*", "Relationship"))
@@ -153,7 +223,7 @@ const workbookExport = (() => {
     const parts = workbookPath.split("/");
     const workbookFile = parts.pop();
     const [linksEntry, links] = xmlPart(archive, [...parts, "_rels", workbookFile + ".rels"].join("/"));
-    const highlights = xlsxHighlightStyles(...xlsxStylesPart(archive, workbookPath, workbook, linksEntry, links));
+    let highlights;
     const relationships = new Map(Array.from(links.getElementsByTagNameNS("*", "Relationship"),
       (item) => [item.getAttribute("Id"), item.getAttribute("Target")]));
     for (const sheet of workbook.getElementsByTagNameNS("*", "sheet")) {
@@ -172,7 +242,10 @@ const workbookExport = (() => {
         const defaultStyle = columns.find((col) => Number(col.getAttribute("min")) <= column
           && column <= Number(col.getAttribute("max")))?.getAttribute("style");
         const rowStyle = cell.parentNode.getAttribute("s");
-        cell.setAttribute("s", highlights.highlight(Number(cell.getAttribute("s") ?? rowStyle ?? defaultStyle ?? 0)));
+        if (!preserveStyles.get(sheet.getAttribute("name"))?.has(address)) {
+          highlights ??= xlsxHighlightStyles(...xlsxStylesPart(archive, workbookPath, workbook, linksEntry, links));
+          cell.setAttribute("s", highlights.highlight(Number(cell.getAttribute("s") ?? rowStyle ?? defaultStyle ?? 0)));
+        }
         for (const child of Array.from(cell.children)) {
           if (child.namespaceURI === ns && ["v", "is"].includes(child.localName)) child.remove();
         }
@@ -191,10 +264,10 @@ const workbookExport = (() => {
         }
         cell.prepend(payload);
       }
-      if (expected.size) throw new Error("找不到原檔的線長儲存格。");
+      if (expected.size) throw new Error("找不到原檔中要更新的儲存格。");
       writeXml(entry, document);
     }
-    highlights.save();
+    highlights?.save();
     return XLSX.CFB.write(archive, { fileType: "zip", type: "array", compression: true });
   }
 
@@ -312,14 +385,14 @@ const workbookExport = (() => {
     const replacement = [];
     for (let col = first; col <= last; col++) {
       const xf = record.start + 4 + (col - first) * 6;
-      const value = values.get(col);
-      const numeric = value !== undefined;
+      const edit = values.get(col);
+      const numeric = edit !== undefined;
       const { bytes, data: cell } = makeRecord(numeric ? biff.number : biff.rk, numeric ? 14 : 10);
       cell.setUint16(4, row, true);
       cell.setUint16(6, col, true);
       const style = data.getUint16(xf, true);
-      cell.setUint16(8, numeric ? highlight(style) : style, true);
-      if (numeric) cell.setFloat64(10, value, true);
+      cell.setUint16(8, edit?.highlight ? highlight(style) : style, true);
+      if (numeric) cell.setFloat64(10, edit.value, true);
       else cell.setUint32(10, data.getUint32(xf + 2, true), true);
       replacement.push(bytes);
     }
@@ -399,7 +472,7 @@ const workbookExport = (() => {
     return [...added, bytes];
   }
 
-  function patchXls(bytes, workbook, changes) {
+  function patchXls(bytes, workbook, changes, preserveStyles) {
     const archive = readArchive(bytes);
     const entry = XLSX.CFB.find(archive, "/Workbook");
     if (!entry) throw new Error("此舊版 XLS 無法依原格式匯出。");
@@ -431,7 +504,9 @@ const workbookExport = (() => {
     const rowBlocks = [];
     const replacements = [];
     for (const [sheetIndex, pointer] of sheetPointers.entries()) {
-      const edits = new Map(changes.get(workbook.SheetNames[sheetIndex]));
+      const name = workbook.SheetNames[sheetIndex];
+      const edits = new Map(changes.get(name));
+      const keep = preserveStyles.get(name);
       for (let offset = data.getUint32(pointer, true); offset < stream.length;) {
         const record = recordAt(data, offset);
         const { id, start, end } = record;
@@ -448,9 +523,10 @@ const workbookExport = (() => {
           const address = XLSX.utils.encode_cell({ r: row, c: col });
           if (!edits.has(address)) continue;
           const value = edits.get(address);
+          const highlight = !keep?.has(address);
           edits.delete(address);
           if (id === biff.labelSst && typeof value === "string") {
-            data.setUint16(start + 4, highlights.highlight(data.getUint16(start + 4, true)), true);
+            if (highlight) data.setUint16(start + 4, highlights.highlight(data.getUint16(start + 4, true)), true);
             if (priorStrings.has(value)) {
               data.setUint32(start + 6, priorStrings.get(value), true);
             } else {
@@ -458,10 +534,10 @@ const workbookExport = (() => {
               strings.get(value).push(start + 6);
             }
           } else if (id === biff.number && typeof value === "number") {
-            data.setUint16(start + 4, highlights.highlight(data.getUint16(start + 4, true)), true);
+            if (highlight) data.setUint16(start + 4, highlights.highlight(data.getUint16(start + 4, true)), true);
             data.setFloat64(start + 6, value, true);
           } else if ((id === biff.rk || id === biff.multiRk) && typeof value === "number") {
-            numbers.set(col, value);
+            numbers.set(col, { value, highlight });
           } else {
             throw new Error(`原始 XLS 無法保留 ${address} 的儲存格格式。`);
           }
@@ -470,7 +546,7 @@ const workbookExport = (() => {
           start: record.offset, end, parts: expandRk(data, record, row, first, last, numbers, highlights.highlight),
         });
       }
-      if (edits.size) throw new Error("原始 XLS 的線長儲存格格式不支援。");
+      if (edits.size) throw new Error("原始 XLS 中有不支援寫入的儲存格格式。");
     }
     const styles = highlights.replacements();
     replacements.push(...styles);
@@ -530,10 +606,10 @@ const workbookExport = (() => {
     return XLSX.CFB.write(archive, { type: "array" });
   }
 
-  function patch(bytes, workbook, changes) {
+  function patch(bytes, workbook, changes, preserveStyles = new Map()) {
     if (!changes.size) return bytes;
-    if (bytes[0] === 0xd0 && bytes[1] === 0xcf) return patchXls(bytes, workbook, changes);
-    if (bytes[0] === 0x50 && bytes[1] === 0x4b) return patchXlsx(bytes, changes);
+    if (bytes[0] === 0xd0 && bytes[1] === 0xcf) return patchXls(bytes, workbook, changes, preserveStyles);
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b) return patchXlsx(bytes, changes, preserveStyles);
     throw new Error("此舊版 XLS 無法依原格式寫入，請先在 Excel 另存為 XLSX。");
   }
 
@@ -586,5 +662,5 @@ const workbookExport = (() => {
     return new Blob([...content, ...directory, footer], { type: "application/zip" });
   }
 
-  return { patch, zip, saveSource, readSource };
+  return { patch, revisionEdits, zip, saveSource, readSource };
 })();

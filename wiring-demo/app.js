@@ -1330,10 +1330,10 @@ function originalLengthValue(cell, header, delta) {
   return leading + format.format(adjusted) + trailing;
 }
 
-async function prepareOriginalReport(book, signal) {
+async function prepareOriginalReport(book, signal, revisionTime) {
   const bytes = await originalWorkbookBytes(book, signal);
   if (signal.aborted) throw signal.reason;
-  const source = XLSX.read(bytes, { cellHTML: false });
+  const source = XLSX.read(bytes, { cellHTML: false, cellNF: Boolean(revisionTime) });
   const changes = new Map();
   for (const worksheet of book.data.sheets) {
     const edits = new Map();
@@ -1359,24 +1359,64 @@ async function prepareOriginalReport(book, signal) {
     if (edits.size) changes.set(worksheet.name, edits);
   }
   const name = book.data.name.replace(/[\\/:*?"<>|]/g, "_");
-  const version = book.version > 1 ? `_版本${book.version}` : "";
+  let version = book.version > 1 ? `_版本${book.version}` : "";
+  let revision;
   let updated;
   try {
-    updated = workbookExport.patch(bytes, source, changes);
+    if (revisionTime) {
+      const names = new Set(book.data.sheets.map((worksheet) => worksheet.name));
+      revision = workbookExport.revisionEdits(source, names, revisionTime, changes);
+      version = `_版次${revision.exportedRevision}`;
+    }
+    updated = workbookExport.patch(bytes, source, changes, revision?.preserveStyles);
   } catch (error) {
     throw new Error(`「${book.data.name}」無法依原格式匯出。 ${error.message}`, { cause: error });
   }
   return {
     name: name.replace(/(\.xlsx?)$/i, `${version}_核對後$1`),
     bytes: updated,
+    revision,
   };
 }
 
+async function recordRevisionDownload(filename, books, files, time, signal) {
+  const event = {
+    id: crypto.randomUUID(), time: time.toISOString(), action: "report_export", employeeId: operator,
+    details: {
+      format: "original", revised: true, filename, workbookCount: files.length,
+      workbooks: files.map((file, index) => ({
+        workbook: books[index].data.name,
+        workbookId: books[index].id,
+        sha256: books[index].sha256,
+        filename: file.name,
+        originalRevision: file.revision.originalRevision,
+        exportedRevision: file.revision.exportedRevision,
+      })),
+    },
+  };
+  try {
+    if (trackingEnabled) {
+      const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(event), signal };
+      const response = cloudMode ? await cloudRequest("/_tracking", post) : await fetch("/_tracking", post);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } else if (!writeStorage("revision-download:" + event.id, event)) {
+      throw new Error("瀏覽器無法儲存下載紀錄。");
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    if (cloudMode && cloudSignInRequired(error)) throw error;
+    throw new Error("無法保存升版下載紀錄，請重試。", { cause: error });
+  }
+}
+
 async function exportOriginalReport(books, signal) {
+  const time = new Date();
+  const stamp = taipeiTime.format(time);
+  const revise = cloudMode ? role === "admin" : operator.toLowerCase() === "m6466";
   const files = [];
   const names = new Set();
   for (const book of books) {
-    const file = await prepareOriginalReport(book, signal);
+    const file = await prepareOriginalReport(book, signal, revise ? stamp : undefined);
     const original = file.name;
     let index = 2;
     while (names.has(file.name.toLowerCase())) {
@@ -1387,8 +1427,10 @@ async function exportOriginalReport(books, signal) {
   }
   if (signal.aborted) return;
   const multiple = files.length > 1;
-  const filename = multiple ? `原格式核對線表_${taipeiTime.format(new Date()).slice(0, 10)}.zip` : files[0].name;
+  const filename = multiple ? `原格式核對線表_${stamp.slice(0, 10)}.zip` : files[0].name;
   const bytes = multiple ? workbookExport.zip(files) : files[0].bytes;
+  if (revise) await recordRevisionDownload(filename, books, files, time, signal);
+  if (signal.aborted) return;
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
   const link = node("a", "");
   link.href = url;
@@ -1397,7 +1439,7 @@ async function exportOriginalReport(books, signal) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  track("report_export", { format: "original", workbookCount: books.length, filename });
+  if (!revise) track("report_export", { format: "original", workbookCount: books.length, filename });
 }
 
 const filePage = location.protocol === "file:";

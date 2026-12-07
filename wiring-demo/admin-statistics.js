@@ -212,8 +212,30 @@ const adminStatistics = (() => {
     else pie.style.setProperty("--statistics-slices", stops.length === 1 ? palette[order.find((state) => counts[state] > 0)] : `conic-gradient(${stops.join(", ")})`);
   }
 
-  function sourceLabel({ workbook, worksheet, wire }) {
-    const field = node("div", bookLabel(workbook));
+  function openIssue({ workbook, worksheet, wire }) {
+    const index = workbooks.indexOf(workbook);
+    const sheetIndex = workbook.data.sheets.findIndex((entry) => entry.name === worksheet.name);
+    const target = workbook.data.sheets[sheetIndex]?.wires.find((entry) => entry.row === wire.row);
+    if (index < 0 || !target) {
+      status.textContent = "這筆線材已不在線表中，請重新整理統計。";
+      return;
+    }
+    workbook.sheetIndex = sheetIndex;
+    selectWorkbook(index);
+    selectReviewWire(target, false);
+    setView(0);
+    const title = get("detail-title");
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({ block: "center" });
+  }
+
+  function sourceLabel(item, navigable = false) {
+    const { workbook, worksheet, wire } = item;
+    const field = node(navigable ? "button" : "div", bookLabel(workbook), navigable ? "statistics-book" : "");
+    if (navigable) {
+      field.type = "button";
+      field.addEventListener("click", () => openIssue(item));
+    }
     const serial = wire.cells[worksheet.serial];
     const name = wire.cells[worksheet.wireName];
     field.append(node("span", [worksheet.name, `線號 ${serial}`, name].filter(Boolean).join(" · "), "muted"));
@@ -246,7 +268,7 @@ const adminStatistics = (() => {
       if (review.note) details.push(review.note);
       const list = node("ul", "");
       for (const detail of details) list.append(node("li", detail));
-      addRow(body, [sourceLabel(item), list]);
+      addRow(body, [sourceLabel(item, true), list]);
     }
   }
 
