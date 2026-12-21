@@ -56,7 +56,7 @@ function localPhotos(keys, actor, admin, add, remove) {
         if (add) {
           used += add.full.size + add.thumb.size;
           if (items.length >= 5 || used > limit) return tx.abort();
-          items.push({...add, owner:actor, id:crypto.randomUUID()});
+          items.push({...add, owner:actor, created:new Date().toISOString(), id:crypto.randomUUID()});
         }
         if (remove) {
           const index = items.findIndex(p => p.id === remove && (admin || p.owner === actor));
@@ -75,6 +75,37 @@ function localPhotos(keys, actor, admin, add, remove) {
   });
 }
 
+function localPhotoHistory() {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("projecttrace-photos", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("lines");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("lines");
+      const result = new Map();
+      const request = tx.objectStore("lines").openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        if (cursor.key !== "bytes") {
+          const [key] = JSON.parse(cursor.key);
+          const items = result.get(key) || [];
+          for (const {owner, category, created} of cursor.value) items.push({owner, category, created});
+          result.set(key, items);
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+
+function photoRows(wire) {
+  return new Set([wire.row, ...(wire.lengths?.map(segment => segment.row) || [wire.lengthRow || wire.row])]);
+}
+
 function showPhotos(wire) {
   clearPhotos();
   const root = $("photos"), actor = operator;
@@ -84,7 +115,7 @@ function showPhotos(wire) {
   const wireName = wire.cells[sheet.wireName] || "";
   const localKey = cloudMode ? "" : reviewKey(wire);
   // Include photos originally attached to individual length rows in this review.
-  const rows = new Set([wire.row, ...(wire.lengths?.map(segment => segment.row) || [wire.lengthRow || wire.row])]);
+  const rows = photoRows(wire);
   const keys = [...rows].map(row => JSON.stringify([localKey,String(row)]));
   const end = wire.lengths?.at(-1)?.row ?? wire.lengthRow ?? wire.row;
   const endpoint = "/api/photos?" + new URLSearchParams({book,sheet:worksheet,line:wire.row,end});

@@ -28,6 +28,10 @@ async function handle(request, operation, { administrator = false } = {}) {
 export function GET(request) {
   const statistic = new URL(request.url).searchParams.get("view") === "statistics";
   return handle(request, async (db, params) => {
+    if (statistic && params.get("photos") === "1") {
+      const [reviews, photos] = await Promise.all([db.listStatisticsReviews(), db.listStatisticsPhotos()]);
+      return reply(200, { reviews, photos });
+    }
     if (statistic) return reply(200, await db.listStatisticsReviews());
     const view = params.get("view");
     if (view === "workbooks") return reply(200, await db.listSharedWorkbooks());

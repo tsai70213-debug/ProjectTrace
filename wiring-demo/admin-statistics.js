@@ -68,7 +68,7 @@ const adminStatistics = (() => {
     return { pending: 0, complete: 0, revise: 0, fixed: 0 };
   }
 
-  function summarize(workbook, records) {
+  function summarize(workbook, records, photos) {
     const counts = emptyCounts();
     const entries = [];
     const issues = [];
@@ -84,8 +84,15 @@ const adminStatistics = (() => {
           if (local && local.version === (review.editVersion ?? null)) confirmation = local;
         }
         counts[state === "revise" && confirmation ? "fixed" : state]++;
-        if (state !== "revise" && !review.history?.length) continue;
-        const line = { workbook, worksheet, wire, review, confirmation, revision: saved?.revision };
+        const images = records
+          ? [...photoRows(wire)].flatMap(row => photos.get(cloudReviewKey(workbook.id, worksheet.name, row)) || [])
+          : photos.get(reviewKey(wire, worksheet, workbook)) || [];
+        if (state !== "revise" && !review.history?.length && !images.length) continue;
+        const line = { workbook, worksheet, wire, review, confirmation, revision: saved?.revision, photoCount:images.length };
+        for (const photo of images) {
+          const date = photo.created ? new Date(photo.created) : null;
+          entries.push({ ...line, photo, date, event:{ employeeId:photo.owner } });
+        }
         if (state === "revise") issues.push(line);
         for (const event of review.history ?? []) {
           const date = new Date(event.at);
@@ -112,17 +119,25 @@ const adminStatistics = (() => {
     refreshButton.disabled = true;
     status.textContent = "正在讀取線表統計…";
     try {
-      let records;
+      let records, photos;
       if (cloudMode) {
         const [response] = await Promise.all([
-          cloudRequest("/_shared?view=statistics", { signal: pending.signal }),
+          cloudRequest("/_shared?view=statistics&photos=1", { signal: pending.signal }),
           refreshCloudCatalog(),
         ]);
-        const data = await response.json();
+        const { reviews:data, photos:uploads } = await response.json();
+        photos = new Map();
+        for (const photo of uploads) {
+          const key = cloudReviewKey(photo.workbook_id, photo.worksheet, photo.line);
+          if (!photos.has(key)) photos.set(key, []);
+          photos.get(key).push(photo);
+        }
         records = new Map(data.map((record) => [cloudReviewKey(record.workbook_id, record.worksheet, record.row_number), record]));
+      } else {
+        photos = await localPhotoHistory();
       }
       if (pending.signal.aborted) return;
-      books = workbooks.map((book) => summarize(book, records)).sort((a, b) =>
+      books = workbooks.map((book) => summarize(book, records, photos)).sort((a, b) =>
         b.counts.revise - a.counts.revise || a.workbook.data.name.localeCompare(b.workbook.data.name, "zh-TW")
         || a.workbook.version - b.workbook.version);
       if (!books.some(({ workbook }) => workbook === scope)) scope = null;
@@ -240,6 +255,7 @@ const adminStatistics = (() => {
     const title = get("detail-title");
     title.focus({ preventScroll: true });
     title.scrollIntoView({ block: "center" });
+    return true;
   }
 
   function sourceLabel(item, navigable = false) {
@@ -346,14 +362,29 @@ const adminStatistics = (() => {
     more.hidden = history.length <= historyLimit;
     for (const item of history.slice(0, historyLimit)) {
       const { event, date } = item;
-      const time = node("div", taipeiTime.format(date));
+      const time = node("div", date ? taipeiTime.format(date) : "舊照片 · 時間未記錄");
       time.append(node("span", `工號 ${event.employeeId || "—"}`, "muted"));
       const list = node("ul", "");
-      for (const { field, before, after } of event.changes) {
+      if (item.photo) list.append(node("li", "新增照片 · " + item.photo.category));
+      for (const { field, before, after } of event.changes ?? []) {
         const value = (input) => input == null || input === "" ? "—" : String(reportValue(field, input));
         list.append(node("li", `${auditLabel(field) || field}　${value(before)} → ${value(after)}`));
       }
-      addRow(body, [time, sourceLabel(item), list]);
+      const attached = item.photoCount
+        ? node("button", "有圖 · " + item.photoCount + " 張", "statistics-book")
+        : node("span", "無圖", "muted");
+      if (item.photoCount) {
+        attached.type = "button";
+        attached.onclick = () => {
+          if (!openIssue(item)) return;
+          const panel = get("photos").querySelector("details");
+          if (!panel) return;
+          panel.open = true;
+          panel.querySelector("summary").focus();
+          panel.scrollIntoView({block:"center"});
+        };
+      }
+      addRow(body, [time, sourceLabel(item), list, attached]);
     }
   }
 
@@ -363,7 +394,8 @@ const adminStatistics = (() => {
     for (let offset = 13; offset >= 0; offset--) {
       days.set(new Date(today - offset * 86400000).toISOString().slice(0, 10), 0);
     }
-    for (const { date } of history) {
+    for (const { date, photo } of history) {
+      if (photo) continue;
       const day = dayFormat.format(date);
       if (days.has(day)) days.set(day, days.get(day) + 1);
     }

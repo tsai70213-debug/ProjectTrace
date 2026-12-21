@@ -169,6 +169,13 @@ function createDatabase(connectionString) {
       [id], queryOptions());
       return book?.reviews ?? null;
     },
+    async listStatisticsPhotos() {
+      await prepareShared();
+      return sql.query(`SELECT p.workbook_id, p.worksheet, p.line, p.owner, p.category, p.created
+        FROM public.projecttrace_photos AS p
+        JOIN public.projecttrace_shared_workbooks AS w ON w.id=p.workbook_id
+        WHERE p.ready AND w.withdrawn_at IS NULL`, [], queryOptions());
+    },
     async listStatisticsReviews() {
       await prepareShared();
       return sql.query(`SELECT review.workbook_id, review.worksheet, review.row_number, review.review_data, review.history,
