@@ -4,7 +4,24 @@ import { session, reply, sameOrigin, noStore } from "../wiring-demo/cloud-sessio
 
 let db;
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
-const paths = id => ["full", "thumb"].map(size => `photos/${id}/${size}.jpg`);
+// Older uploads have no prefix and remain in their original UUID folders.
+function paths(id, prefix) {
+  return ["full", "thumb"].map(size => prefix ? `${prefix}_${size}.jpg` : `photos/${id}/${size}.jpg`);
+}
+
+function label(value, max = 32) {
+  if (typeof value !== "string") return "";
+  const clean = value.normalize("NFKC").replace(/[^\p{L}\p{N}_-]+/gu, "-");
+  return [...clean].slice(0,max).join("").replace(/^[-_]+|[-_]+$/g, "");
+}
+
+function photoPrefix({filename, stamp}, sheet, line, form, employee, category, id) {
+  const project = label(filename.replace(/\.xls[xmb]?$/i, ""), 60) || "未命名線表";
+  const serial = label(form.get("serial"), 20);
+  const wire = [serial && "線號" + serial, label(form.get("wireName")), "第" + line + "列"].filter(Boolean).join("_");
+  const name = [stamp, label(employee,40) || "工號未填", category, id.replaceAll("-", "").slice(0,16)].join("_");
+  return ["photos", project, label(sheet) || "工作表", wire, name].join("/");
+}
 const active = "JOIN public.projecttrace_shared_workbooks w ON p.workbook_id=w.id AND w.withdrawn_at IS NULL";
 
 async function handle(request) {
@@ -21,17 +38,17 @@ async function handle(request) {
     if (q.has("photo")) {
       const id = q.get("photo");
       if (!uuid.test(id)) return reply(400, {});
-      const [photo] = await db.photos(`SELECT p.owner FROM public.projecttrace_photos p ${active}
+      const [photo] = await db.photos(`SELECT p.owner, p.blob_prefix FROM public.projecttrace_photos p ${active}
         WHERE p.id=$1 AND ready`, [id]);
       if (!photo) return reply(404, {});
       if (method === "DELETE") {
         if (actor.role !== "admin" && photo.owner !== actor.employeeId) return reply(403, {});
-        await del(paths(id));
+        await del(paths(id, photo.blob_prefix));
         await db.photos("DELETE FROM public.projecttrace_photos WHERE id=$1", [id]);
         return reply(200, {});
       }
       if (method !== "GET") return reply(400, {});
-      const file = await get(paths(id)[q.has("thumb") ? 1 : 0], {access:"private"});
+      const file = await get(paths(id, photo.blob_prefix)[q.has("thumb") ? 1 : 0], {access:"private"});
       if (!file?.stream) return reply(404, {});
       return new Response(file.stream, {headers:{...noStore, "Content-Type":"image/jpeg", "X-Content-Type-Options":"nosniff"}});
     }
@@ -62,15 +79,19 @@ async function handle(request) {
       SELECT id,$2,$3,$4,$5,$6,$7 FROM public.projecttrace_shared_workbooks WHERE id=$1 AND withdrawn_at IS NULL
       AND (SELECT count(*) FROM public.projecttrace_photos WHERE workbook_id=$1 AND worksheet=$2 AND line BETWEEN $3 AND $9)<5
       AND (SELECT coalesce(sum(bytes),0) FROM public.projecttrace_photos)+$7::integer <= $8
-      RETURNING id`, [...key,id,category,actor.employeeId,bytes,limit,end], true);
+      RETURNING (SELECT filename FROM public.projecttrace_shared_workbooks WHERE id=$1) AS filename,
+        to_char(created AT TIME ZONE 'Asia/Taipei','YYYYMMDD_HH24MISS') AS stamp`, [...key,id,category,actor.employeeId,bytes,limit,end], true);
     if (!reserved.length) return reply(409,{});
+    const prefix = photoPrefix(reserved[0], sheet, line, form, actor.employeeId, category, id);
+    const uploaded = [];
     try {
-      for (const [i,path] of paths(id).entries()) {
+      for (const [i,path] of paths(id, prefix).entries()) {
         await put(path, files[i], {access:"private", addRandomSuffix:false, contentType:"image/jpeg"});
+        uploaded.push(path);
       }
-      await db.photos("UPDATE public.projecttrace_photos SET ready=true WHERE id=$1", [id]);
+      await db.photos("UPDATE public.projecttrace_photos SET ready=true, blob_prefix=$2 WHERE id=$1", [id,prefix]);
     } catch (error) {
-      await del(paths(id)).catch(() => {});
+      if (uploaded.length) await del(uploaded).catch(() => {});
       await db.photos("DELETE FROM public.projecttrace_photos WHERE id=$1", [id]);
       throw error;
     }

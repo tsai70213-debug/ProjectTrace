@@ -80,6 +80,8 @@ function showPhotos(wire) {
   const root = $("photos"), actor = operator;
   const admin = cloudMode ? role === "admin" : actor.toLowerCase() === "m6466";
   const book = workbooks[activeWorkbook].id, worksheet = sheet.name;
+  const serial = wire.cells[sheet.serial] || "";
+  const wireName = wire.cells[sheet.wireName] || "";
   const localKey = cloudMode ? "" : reviewKey(wire);
   // Include photos originally attached to individual length rows in this review.
   const rows = new Set([wire.row, ...(wire.lengths?.map(segment => segment.row) || [wire.lengthRow || wire.row])]);
@@ -101,7 +103,21 @@ function showPhotos(wire) {
   const status = node("small"), dialog = node("dialog");
   status.setAttribute("role","status");
   bar.append(category,pick,input);
-  root.append(count,bar,gallery,status,usage);
+  const panel = node("details"), summary = node("summary");
+  const body = node("div", "", "photo-body");
+  summary.append(count);
+  body.append(bar,gallery,status,usage);
+  panel.append(summary,body);
+  root.append(panel);
+
+  // Keep the count visible without requesting images until the first expansion.
+  let pending = [];
+  function showThumbnails() {
+    if (!panel.open || !current()) return;
+    pending.forEach(display);
+    pending = [];
+  }
+  panel.addEventListener("toggle", showThumbnails);
   document.body.append(dialog);
   dialog.className = "photo-preview";
   const urls = [];
@@ -147,6 +163,7 @@ function showPhotos(wire) {
   let remaining = 0;
   async function refresh(files = [], remove) {
     pick.disabled = category.disabled = true;
+    pending = [];
     gallery.replaceChildren();
     revoke();
     count.textContent = "現場照片";
@@ -164,6 +181,8 @@ function showPhotos(wire) {
         if (!current()) return;
         if (cloudMode) {
           const body = new FormData();
+          body.append("serial", serial);
+          body.append("wireName", wireName);
           body.append("full", data.full);
           body.append("thumb", data.thumb);
           await cloudRequest(endpoint + "&category=" + encodeURIComponent(category.value), {method:"POST",body});
@@ -183,14 +202,18 @@ function showPhotos(wire) {
       const {items, used, limit} = data;
       remaining = Math.max(0, 5 - items.length);
       count.textContent = "現場照片　" + items.length + " / 5";
-      items.forEach(display);
+      pending = items;
+      showThumbnails();
       const warn = used >= limit * .8;
+      summary.classList.toggle("photo-warning",warn);
+      if (warn) count.textContent += " · 容量提醒";
       usage.classList.toggle("photo-warning",warn);
       usage.textContent = (warn ? "容量提醒 · " : "") + (cloudMode ? "共用照片" : "僅存此瀏覽器") +
         " · 已用 " + (used/1e6).toFixed(2) + " / " + limit/1e6 + " MB";
       status.textContent = message || (remaining ? "每筆備註最多 5 張，選取後自動壓縮儲存" : "已達上傳上限");
       pick.disabled = !remaining || used >= limit;
     } catch {
+      count.textContent = "現場照片 · 讀取失敗";
       status.textContent = "無法讀取照片，請確認登入及儲存設定。";
       const retry = node("button","重試");
       retry.type = "button";

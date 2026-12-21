@@ -560,6 +560,12 @@ html { scroll-padding-bottom: 180px; }
 #empty-detail button { margin-top: 12px; }
 
 #photos { grid-column:1/-1; display:grid; gap:10px; min-width:0; border-top:1px solid var(--color-rule); padding-top:16px }
+#photos details { min-width:0 }
+#photos summary { min-height:44px; padding:10px 0; color:var(--accent) }
+#photos summary::after { content:"展開"; float:right; font-size:.875rem }
+#photos details[open] summary::after { content:"收合" }
+#photos summary.photo-warning { color:#a43128 }
+.photo-body { display:grid; gap:10px; min-width:0 }
 #photos select { min-width:0; max-width:100% }
 .photo-bar { display:flex; flex-wrap:wrap; gap:8px }
 .photo-bar button { flex:1; background:#116458; color:white; border-radius:8px; min-height:44px }

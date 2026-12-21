@@ -98,6 +98,7 @@ function createDatabase(connectionString) {
         owner text NOT NULL, bytes integer NOT NULL, created timestamptz DEFAULT now(),
         ready boolean NOT NULL DEFAULT false
       )`,
+      tx`ALTER TABLE public.projecttrace_photos ADD COLUMN IF NOT EXISTS blob_prefix text`,
       tx`CREATE INDEX IF NOT EXISTS projecttrace_photo_line ON public.projecttrace_photos(workbook_id,worksheet,line)`,
       tx`ALTER TABLE public.projecttrace_shared_reviews ADD COLUMN IF NOT EXISTS modification_confirmation jsonb`,
     ], queryOptions())).catch((error) => {
