@@ -9,6 +9,7 @@
     "db:check": "node wiring-demo/server.cjs --check-db"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.1"
+    "@neondatabase/serverless": "^1.2.1",
+    "@vercel/blob": "^3.0.0"
   }
 }

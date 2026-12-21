@@ -594,6 +594,7 @@ function drawDetail(wire) {
   });
   drawLengthFields(wire);
   fillReviewFields(reviewFor(wire));
+  if (operator) showPhotos(wire);
   if (cloudMode) drawCloudDraftStatus();
   else {
     $("save-status").textContent = invalidLengthInput() ? "調整量待填，未完成紀錄已保留在此瀏覽器。" : "核對紀錄儲存在此瀏覽器";
@@ -755,6 +756,7 @@ function selectWorkbook(index) {
       });
     }
   } else {
+    clearPhotos();
     project = sheet = selected = undefined;
     reviews.clear();
     $("model").textContent = "現場接線核對";
@@ -1168,6 +1170,7 @@ function returnToOperatorGate(errorText = "") {
     selectWorkbook(-1);
     drawWorkbookList();
   }
+  clearPhotos();
   operator = "";
   role = "";
   ongoingEdit = null;
@@ -1528,6 +1531,7 @@ $("operator-form").addEventListener("submit", async (event) => {
   }
   operator = actor.employeeId;
   role = actor.role;
+  if (!cloudMode && selected) showPhotos(selected);
   adminStatistics.setEnabled(cloudMode ? role === "admin" : operator.toLowerCase() === "m6466");
   if (cloudMode) {
     cloudSession++;

@@ -92,6 +92,13 @@ function createDatabase(connectionString) {
         revision integer NOT NULL DEFAULT 1,
         PRIMARY KEY (workbook_id, worksheet, row_number)
       )`,
+      tx`CREATE TABLE IF NOT EXISTS public.projecttrace_photos (
+        id uuid PRIMARY KEY, workbook_id uuid NOT NULL REFERENCES public.projecttrace_shared_workbooks(id),
+        worksheet text NOT NULL, line integer NOT NULL, category text NOT NULL,
+        owner text NOT NULL, bytes integer NOT NULL, created timestamptz DEFAULT now(),
+        ready boolean NOT NULL DEFAULT false
+      )`,
+      tx`CREATE INDEX IF NOT EXISTS projecttrace_photo_line ON public.projecttrace_photos(workbook_id,worksheet,line)`,
       tx`ALTER TABLE public.projecttrace_shared_reviews ADD COLUMN IF NOT EXISTS modification_confirmation jsonb`,
     ], queryOptions())).catch((error) => {
       sharedTablesReady = undefined;
@@ -101,6 +108,15 @@ function createDatabase(connectionString) {
   }
 
   return {
+    async photos(statement, params = [], lock = false) {
+      await prepareShared();
+      if (!lock) return sql.query(statement, params, queryOptions());
+      const queries = [
+        sql.query("SELECT pg_advisory_xact_lock(hashtext('projecttrace_photos'))", []),
+        sql.query(statement, params)
+      ];
+      return (await sql.transaction(queries, queryOptions()))[1];
+    },
     async check() {
       await sql.query("SELECT 1", [], queryOptions());
     },

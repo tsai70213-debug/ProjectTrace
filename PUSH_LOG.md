@@ -1,5 +1,26 @@
 # 推送紀錄
 
+## 第 10 次推送（2026-12-21）
+
+分支 `main`
+
+- 「修改事項／現場備註」共用一個照片區，每筆備註最多新增至 5 張。原先分散在各線長的照片會合併顯示。
+- 可從相簿選取照片、分類及放大預覽。系統自動壓縮並產生縮圖，容量達 80% 時提醒。上傳本人與管理員可刪除照片。
+
+變更檔案
+
+- 新增 `wiring-demo/photos.js`，更新 `wiring-demo/app.js`、`wiring-demo/index.html`、`wiring-demo/styles.css`，整合照片操作與本機儲存。
+- 新增 `api/photos.mjs`，更新 `wiring-demo/database.cjs`，以私有 Blob 儲存照片，並由 Neon 記錄關聯、上傳者與用量。
+- 更新 `package.json`、`package-lock.json`、`scripts/build-vercel.cjs`、`wiring-demo/server.cjs`，加入儲存套件與照片程式。
+- 更新 `README.md`、`PUSH_LOG.md`，說明照片設定及本次推送。
+
+檢核
+
+- [x] Chrome 已驗證合併顯示、張數上限、縮圖、預覽及刪除權限。隔離 PostgreSQL 與模擬 Blob 已驗證 API 的張數、容量與刪除限制。
+- [x] 已核對 Vercel 私有儲存空間及正式環境變數。尚未在正式環境上傳照片。
+- [x] 本機建置、語法及 Git 差異檢查通過。已核對暫存清單與遠端版本，掃描未發現硬編碼金鑰、權杖、私鑰或含密碼的連線字串。
+- [ ] 待推送功能提交並核對 GitHub。
+
 ## 第 9 次推送（2026-12-07）
 
 分支 `main`
